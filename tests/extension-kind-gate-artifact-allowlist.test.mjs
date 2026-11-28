@@ -5,13 +5,13 @@
 // surface (cinatra.views, cinatra#1626), the artifact field-renderer surface
 // (cinatra.fieldRenderers), and the dashboard-pack carrier re-homed to the
 // artifact kind (cinatra.dashboardContribution, cinatra#1896/#2005), and still
-// rejects any key outside the ten-key artifact allowlist with the EXACT error.
+// rejects any key outside the eleven-key artifact allowlist with the EXACT error.
 //
 // The point is to exercise the whole copy path `cinatra create-extension
 // artifact` runs: scaffold() copies templates/_shared/extension-kind-gate.mjs
 // verbatim into the generated repo, and the generated repo's standalone CI runs
 // THAT copy. Importing the copied file (not the source template) proves the byte
-// the external author's CI actually executes carries the ten-key allowlist —
+// the external author's CI actually executes carries the eleven-key allowlist —
 // the exact drift class the daily release-template-drift-audit flags.
 
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -23,10 +23,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { scaffold } from "../src/authoring/scaffold.mjs";
 
-// The exact ten-key allowlist error the copied gate must emit, kept as a
+// The exact eleven-key allowlist error the copied gate must emit, kept as a
 // literal so any drift in the gate's wording (key set, key order) reddens this.
 const unexpectedKeyError = (k) =>
-  `artifact extensions may only declare cinatra.{kind,apiVersion,artifact,dependencies,roles,displayName,vendor,views,fieldRenderers,dashboardContribution}; unexpected key "${k}"`;
+  `artifact extensions may only declare cinatra.{kind,apiVersion,artifact,dependencies,roles,displayName,vendor,views,fieldRenderers,dashboardContribution,borderWords}; unexpected key "${k}"`;
 
 let parent;
 let targetDir;
@@ -63,7 +63,7 @@ function runWithCinatra(mutate) {
   return runGate(targetDir);
 }
 
-describe("scaffolded artifact — copied gate honors the ten-key cinatra allowlist", () => {
+describe("scaffolded artifact — copied gate honors the eleven-key cinatra allowlist", () => {
   it("an otherwise-valid manifest with string-valued cinatra.displayName + cinatra.vendor passes", () => {
     const { kind, errors } = runWithCinatra((c) => {
       c.displayName = "Blog Post";
@@ -117,7 +117,7 @@ describe("scaffolded artifact — copied gate honors the ten-key cinatra allowli
     expect(errors).toEqual([]);
   });
 
-  it("an added unknown cinatra key fails with the exact ten-key allowlist error", () => {
+  it("an added unknown cinatra key fails with the exact eleven-key allowlist error", () => {
     const { errors } = runWithCinatra((c) => {
       c.displayName = "Blog Post";
       c.vendor = "Cinatra";

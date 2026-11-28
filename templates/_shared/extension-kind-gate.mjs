@@ -64,6 +64,11 @@
 //       a valid cinatra.configSchema (mirrors classifyConnectorUiSurfaceErrors).
 //     - roles: when present, cinatra.roles must be a string[] (the agent-bindings
 //       generator validates uniqueness host-side; shape is enforceable here).
+//     - borderWords: when present, cinatra.borderWords is the declaration the
+//       cinatra monorepo's border checks read (cinatra#4848): { vendor: string[],
+//       domain: string[], reason?: string } with the SDK's word rules (mirrors
+//       sdk-extensions border-words.borderWordsIssues). ABSENT passes: the key
+//       is additive until every pinned extension declares it.
 //
 //   PER-KIND (mirrors the kind's host handler / gate):
 //     - agent     → cinatra/oas.json (if present) parses + no retired CRM
@@ -76,13 +81,16 @@
 //                    cinatra.oas; mandatory valid cinatra.artifact descriptor;
 //                    cinatra block carries only {kind,apiVersion,artifact,
 //                    dependencies,roles,displayName,vendor,views,fieldRenderers,
-//                    dashboardContribution} (mirrors artifact-handler.validate +
+//                    dashboardContribution,borderWords} (mirrors
+//                    artifact-handler.validate +
 //                    the shared ARTIFACT_ALLOWED_CINATRA_KEYS; displayName +
 //                    vendor are cross-kind presentation/byline metadata; views is
 //                    the S9-a chat-view declaration surface, cinatra#1626;
 //                    fieldRenderers is the artifact field-renderer surface;
 //                    dashboardContribution is the dashboard-pack carrier
-//                    re-homed to the artifact kind, cinatra#1896/#2005).
+//                    re-homed to the artifact kind, cinatra#1896/#2005;
+//                    borderWords is the cross-kind border-word declaration,
+//                    cinatra#4848, validated for every kind in the common rules).
 //     - skill     → name ends `-skill` (the CANONICAL singular suffix; the
 //                    retired plural `-skills` is still accepted while the
 //                    migration runs); kind:"skill" (mirrors the kind-at-end
@@ -151,6 +159,16 @@ export const HOST_PORT_NAMES = new Set([
   "db", "settings", "secrets", "nango", "authSession", "mcp", "objects",
   "jobs", "notifications", "ui", "logger", "runtime", "capabilities", "telemetry",
 ]);
+
+// sdk-extensions border-words.ts (cinatra#4848) — the DATA of the
+// `cinatra.borderWords` rules: the word pattern and the kind words no extension
+// may declare. Kept in lock-step with the SDK; the port-name rule reads
+// HOST_PORT_NAMES above, lower-cased, exactly as the SDK does.
+export const BORDER_WORD_PATTERN = "^[a-z0-9]{2,}$";
+export const BORDER_WORD_RESERVED_WORDS = [
+  "agent", "agents", "artifact", "artifacts", "cinatra", "connector", "connectors",
+  "extension", "extensions", "skill", "skills",
+];
 
 // inventory.SDK_PACKAGES — the only permitted first-party @cinatra-ai CODE deps.
 export const SDK_PACKAGES = new Set(["@cinatra-ai/sdk-extensions", "@cinatra-ai/sdk-ui"]);
@@ -702,6 +720,62 @@ export function validateNoDeadAppRoutes(packageRoot) {
   return errors;
 }
 
+/**
+ * Every problem of a `cinatra.borderWords` value, as readable lines; an empty
+ * array means the declaration is valid. Mirrors sdk-extensions
+ * border-words.borderWordsIssues rule for rule and message for message (the
+ * cinatra monorepo's border checks read the same declaration), so this gate
+ * accepts exactly what the monorepo accepts. `undefined` (the key is absent) is
+ * reported as one problem, as the SDK does; the caller decides what absence
+ * means — here it is not an error (the key is additive until every pinned
+ * extension declares it).
+ */
+export function borderWordsIssues(raw) {
+  if (raw === undefined) return ["cinatra.borderWords is absent"];
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return ["cinatra.borderWords must be an object { vendor: string[], domain: string[], reason?: string }"];
+  }
+  const listKeys = ["vendor", "domain"];
+  const issues = [];
+  for (const key of Object.keys(raw)) {
+    if (![...listKeys, "reason"].includes(key)) issues.push(`cinatra.borderWords has an unknown key "${key}"`);
+  }
+  const pattern = new RegExp(BORDER_WORD_PATTERN);
+  const reserved = new Set(BORDER_WORD_RESERVED_WORDS);
+  const ports = new Set([...HOST_PORT_NAMES].map((p) => p.toLowerCase()));
+  const seen = new Map();
+  let total = 0;
+  for (const list of listKeys) {
+    const words = raw[list];
+    if (!Array.isArray(words)) {
+      issues.push(`cinatra.borderWords.${list} must be an array of words`);
+      continue;
+    }
+    for (const word of words) {
+      total += 1;
+      if (typeof word !== "string" || !pattern.test(word)) {
+        issues.push(`cinatra.borderWords.${list}: ${JSON.stringify(word)} is not one lower-case token (${BORDER_WORD_PATTERN})`);
+        continue;
+      }
+      if (reserved.has(word)) issues.push(`cinatra.borderWords.${list}: "${word}" is a kind word every extension shares`);
+      if (ports.has(word)) issues.push(`cinatra.borderWords.${list}: "${word}" is a host port name`);
+      const before = seen.get(word);
+      if (before === list) issues.push(`cinatra.borderWords.${list}: "${word}" is repeated`);
+      else if (before) issues.push(`cinatra.borderWords: "${word}" is in both vendor and domain`);
+      seen.set(word, list);
+    }
+  }
+  const reason = raw.reason;
+  if (reason !== undefined && (typeof reason !== "string" || reason.trim() === "")) {
+    issues.push("cinatra.borderWords.reason must be a non-empty string");
+  } else if (total === 0 && reason === undefined && Array.isArray(raw.vendor) && Array.isArray(raw.domain)) {
+    issues.push("cinatra.borderWords declares no word: say why in cinatra.borderWords.reason");
+  } else if (total > 0 && reason !== undefined) {
+    issues.push("cinatra.borderWords.reason is only for a pack that declares no word");
+  }
+  return issues;
+}
+
 /** The common (all-kinds) validation. Returns { errors:[], warnings:[] }. */
 export function validateCommon(packageRoot) {
   const errors = [];
@@ -767,6 +841,11 @@ export function validateCommon(packageRoot) {
     if (!Array.isArray(cinatra.roles) || !cinatra.roles.every((r) => nonEmptyStr(r))) {
       errors.push("cinatra.roles must be an array of non-empty strings when present");
     }
+  }
+
+  // ---- border words (cinatra#4848): validated when declared, never required ----
+  if (cinatra.borderWords !== undefined) {
+    errors.push(...borderWordsIssues(cinatra.borderWords));
   }
 
   // ---- 2. port names ----
@@ -2105,7 +2184,7 @@ export function validateConnector(packageRoot) {
 // artifact gate — mirror of packages/extensions/src/artifact-handler.validate.
 // ===========================================================================
 export const ARTIFACT_NAME_RE = /^@cinatra-ai\/[a-z0-9][a-z0-9-]*-artifact$/;
-export const ARTIFACT_ALLOWED_CINATRA_KEYS = new Set(["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "views", "fieldRenderers", "dashboardContribution"]);
+export const ARTIFACT_ALLOWED_CINATRA_KEYS = new Set(["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "views", "fieldRenderers", "dashboardContribution", "borderWords"]);
 
 const SKILL_REF_IS_INVALID = (s) => /\.md$/i.test(s) || /^\.{0,2}\//.test(s) || s.startsWith("/");
 const ARTIFACT_FORMS = new Set(["file", "connectorRef", "dashboard"]);
@@ -2459,7 +2538,7 @@ export function validateArtifactPackageShape(pkg) {
   }
   for (const k of Object.keys(cinatra)) {
     if (!ARTIFACT_ALLOWED_CINATRA_KEYS.has(k)) {
-      errors.push(`artifact extensions may only declare cinatra.{kind,apiVersion,artifact,dependencies,roles,displayName,vendor,views,fieldRenderers,dashboardContribution}; unexpected key "${k}"`);
+      errors.push(`artifact extensions may only declare cinatra.{kind,apiVersion,artifact,dependencies,roles,displayName,vendor,views,fieldRenderers,dashboardContribution,borderWords}; unexpected key "${k}"`);
     }
   }
   return errors;
