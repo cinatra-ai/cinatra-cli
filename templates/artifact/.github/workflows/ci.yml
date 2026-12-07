@@ -145,7 +145,7 @@ jobs:
         with:
           node-version: "24"
       - name: Artifact manifest validation gate
-        # Validate this repo's artifact descriptor (name @<vendor>/<slug>-artifact,
+        # Validate this repo's artifact descriptor (name @cinatra-ai/<slug>-artifact,
         # kind, NO cinatra.oas, the cinatra.artifact accepts/templates/skills
         # descriptor, allowed-keys allowlist) plus the common cross-kind rules,
         # via the self-contained, zero-dependency gate shipped in this repo.
