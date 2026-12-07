@@ -85,6 +85,7 @@ import {
   readAcquisitionMarker,
   readDeclaredExtensionSpecs,
   readRequiredExtensionsLock,
+  skillFolderSlug,
 } from "./prod-extension-acquisition.mjs";
 
 export const SEED_OWNERSHIP_MARKER_FILENAME = ".cinatra-required-seed.json";
@@ -421,7 +422,11 @@ export async function verifyProdRequiredExtensions({
             },
           ),
         );
-      } else if (marker.resolvedSha !== entry.resolvedSha || marker.treeSha256 !== entry.treeSha256) {
+      } else if (
+        marker.resolvedSha !== entry.resolvedSha ||
+        marker.treeSha256 !== entry.treeSha256 ||
+        (marker.skillFolder ?? null) !== (entry.skillFolder ?? null)
+      ) {
         findings.push(
           finding(
             "lock-mismatch",
@@ -435,10 +440,13 @@ export async function verifyProdRequiredExtensions({
         );
       } else {
         // Marker agrees with the lock — re-hash the tree to prove the bytes
-        // still match (a marker is a CLAIM, not proof).
+        // still match (a marker is a CLAIM, not proof). A skillFolder entry
+        // (cinatra#5320) locks the hash of its `skills/<slug>/` folder only.
         let actualTreeSha = null;
         try {
-          actualTreeSha = computeTreeSha256FromDir(dest);
+          actualTreeSha = computeTreeSha256FromDir(
+            entry.skillFolder ? path.join(dest, "skills", skillFolderSlug(entry)) : dest,
+          );
         } catch (err) {
           findings.push(
             finding(
