@@ -6,7 +6,17 @@
 // acquired skill folder slot.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -225,43 +235,124 @@ describe("a skillFolder lock entry (cinatra#5320)", () => {
 });
 
 describe("verify-prod on an acquired skill folder slot (cinatra#5320)", () => {
+  // A whole-repository package beside the skill folder, as a control.
+  const REPO_PKG = "@example-org/sample-connector";
+  const SHA_B = "b".repeat(40);
+  const REPO_ROOT = `sample-connector-${SHA_B}`;
+  const REPO_MANIFEST = JSON.stringify({ name: REPO_PKG, version: "0.2.0", cinatra: { kind: "connector" } });
+  const REPO_INDEX = "export default 1;\n";
+  const repoEntry = {
+    packageName: REPO_PKG,
+    repo: "example-org/sample-connector",
+    resolvedSha: SHA_B,
+    packageVersion: "0.2.0",
+    treeSha256: foldTreeHash([
+      { relPath: "index.js", executable: false, sha256: sha256(REPO_INDEX) },
+      { relPath: "package.json", executable: false, sha256: sha256(REPO_MANIFEST) },
+    ]),
+  };
+  const row = (packageName, version) => ({
+    package_name: packageName,
+    status: "locked",
+    source: { type: "verdaccio", version },
+    required_in_prod: true,
+  });
   const dbClient = {
     async query() {
-      return {
-        rows: [
-          {
-            package_name: PKG,
-            status: "locked",
-            source: { type: "verdaccio", version: "1.0.0" },
-            required_in_prod: true,
-          },
-        ],
-      };
+      return { rows: [row(PKG, "1.0.0"), row(REPO_PKG, "0.2.0")] };
     },
     async end() {},
   };
   async function acquiredWorkspace() {
     const root = folderWorkspace();
+    writeLock(root, { schemaVersion: 1, packages: [folderEntry(), repoEntry] });
     writeFileSync(
       path.join(root, "package.json"),
-      JSON.stringify({ name: "cinatra-workspace", cinatra: { extensions: [`${PKG}@1.0.0`] } }),
+      JSON.stringify({ name: "cinatra-workspace", cinatra: { extensions: [`${PKG}@1.0.0`, `${REPO_PKG}@0.2.0`] } }),
     );
-    await acquire(root, await repoArchive());
+    const skillGz = await repoArchive();
+    const repoGz = await packArchive([
+      { path: `${REPO_ROOT}/`, type: "Directory" },
+      { path: `${REPO_ROOT}/package.json`, body: REPO_MANIFEST },
+      { path: `${REPO_ROOT}/index.js`, body: REPO_INDEX },
+    ]);
+    const fetchImpl = async (url, init) => fetchFor(url.includes("sample-connector") ? repoGz : skillGz)(url, init);
+    await acquireProdRequiredExtensions({ repoRoot: root, fetchImpl, log: () => {} });
     return root;
   }
+  const verify = (root) => verifyProdRequiredExtensions({ repoRoot: root, installDir: scratch(), dbClient });
   const lockMismatches = (report) => report.findings.filter((f) => f.class === "lock-mismatch");
+  const details = (report) =>
+    lockMismatches(report)
+      .map((f) => `${f.packageName}: ${f.detail}`)
+      .join("\n");
 
-  it("hashes the skill folder, so a freshly acquired slot carries no lock mismatch", async () => {
+  it("an untouched skill slot and an untouched whole-repository package carry no lock mismatch", async () => {
     const root = await acquiredWorkspace();
-    const report = await verifyProdRequiredExtensions({ repoRoot: root, installDir: scratch(), dbClient });
-    expect(lockMismatches(report)).toEqual([]);
+    expect(lockMismatches(await verify(root))).toEqual([]);
   });
 
   it("still reports a changed file inside the skill folder", async () => {
     const root = await acquiredWorkspace();
     writeFileSync(path.join(dest(root), "skills/sample-guide/SKILL.md"), "changed\n");
-    const report = await verifyProdRequiredExtensions({ repoRoot: root, installDir: scratch(), dbClient });
-    expect(lockMismatches(report).map((f) => f.detail).join("\n")).toMatch(/does not match the locked treeSha256/);
+    expect(details(await verify(root))).toMatch(/does not match the locked treeSha256/);
+  });
+
+  it("reports a second folder under skills/", async () => {
+    const root = await acquiredWorkspace();
+    mkdirSync(path.join(dest(root), "skills/other"));
+    writeFileSync(path.join(dest(root), "skills/other/SKILL.md"), "other\n");
+    expect(details(await verify(root))).toMatch(
+      /sample-guide-skill: on-disk directory \S+ holds more than the pinned skill folder \(skills\/ must hold exactly "sample-guide" \(found "other", "sample-guide"\)\)/,
+    );
+  });
+
+  it("reports an extra top-level file in the slot", async () => {
+    const root = await acquiredWorkspace();
+    writeFileSync(path.join(dest(root), "index.js"), "export default 1;\n");
+    expect(details(await verify(root))).toMatch(/holds more than the pinned skill folder \(unexpected entry "index\.js"\)/);
+  });
+
+  it.each([
+    ["a changed cinatra.kind", (m) => ({ ...m, cinatra: { ...m.cinatra, kind: "connector" } })],
+    ["an added dependency", (m) => ({ ...m, cinatra: { ...m.cinatra, dependencies: ["@example-org/other"] } })],
+    ["an added entry point", (m) => ({ ...m, main: "index.js" })],
+  ])("reports a derived manifest with %s", async (_label, change) => {
+    const root = await acquiredWorkspace();
+    const manifestPath = path.join(dest(root), "package.json");
+    writeFileSync(manifestPath, `${JSON.stringify(change(JSON.parse(readFileSync(manifestPath, "utf8"))), null, 2)}\n`);
+    expect(details(await verify(root))).toMatch(
+      /sample-guide-skill: on-disk package\.json differs from the manifest derived from the lock entry/,
+    );
+  });
+
+  it("reports a symlinked skills/ directory and does not follow it", async () => {
+    const root = await acquiredWorkspace();
+    const moved = path.join(scratch(), "skills");
+    renameSync(path.join(dest(root), "skills"), moved);
+    symlinkSync(moved, path.join(dest(root), "skills"), "dir");
+    expect(details(await verify(root))).toMatch(/holds more than the pinned skill folder \(skills is not a plain directory\)/);
+  });
+
+  it("reports a symlinked package.json even when it points at the derived bytes", async () => {
+    const root = await acquiredWorkspace();
+    const manifestPath = path.join(dest(root), "package.json");
+    const elsewhere = path.join(scratch(), "package.json");
+    writeFileSync(elsewhere, readFileSync(manifestPath));
+    rmSync(manifestPath);
+    symlinkSync(elsewhere, manifestPath);
+    expect(details(await verify(root))).toMatch(/holds more than the pinned skill folder \(package\.json is not a regular file\)/);
+  });
+
+  it("acquisition's re-verify refuses a symlinked skills/ directory too", async () => {
+    const root = await acquiredWorkspace();
+    const moved = path.join(scratch(), "skills");
+    renameSync(path.join(dest(root), "skills"), moved);
+    symlinkSync(moved, path.join(dest(root), "skills"), "dir");
+    const skillGz = await repoArchive();
+    await expect(
+      acquireProdRequiredExtensions({ repoRoot: root, fetchImpl: fetchFor(skillGz), log: () => {} }),
+    ).rejects.toThrow(/holds more than the pinned skill folder \(skills is not a plain directory\)/);
   });
 });
 

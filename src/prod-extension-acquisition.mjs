@@ -54,6 +54,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -819,23 +820,66 @@ export async function acquireProdRequiredExtensions({
   return { results };
 }
 
-const SKILL_FOLDER_SLOT_ENTRIES = new Set(["package.json", "skills", ACQUISITION_MARKER_FILENAME, "node_modules"]);
+// What an acquired skillFolder slot may hold: the derived `package.json` and
+// the acquisition marker as regular files, `skills/` as a plain directory with
+// exactly `<slug>/` (a plain directory) in it, and `node_modules` (directory or
+// symlink), which a later `pnpm install` may add and which the whole-repository
+// tree walk skips too. Acquisition writes no symlink, so none is followed.
+const SKILL_FOLDER_SLOT_FILES = new Set(["package.json", ACQUISITION_MARKER_FILENAME]);
+
+/**
+ * Why an acquired skillFolder slot holds more or other than acquisition writes,
+ * or null when it does not. Shared by acquisition's re-verify and verify-prod.
+ * Reads with lstat, so a symlinked `skills/`, `skills/<slug>` or file is a defect.
+ */
+export function skillFolderSlotDefect(dest, entry) {
+  const slug = skillFolderSlug(entry);
+  for (const name of readdirSync(dest).sort()) {
+    const st = lstatSync(path.join(dest, name));
+    if (name === "node_modules" && (st.isDirectory() || st.isSymbolicLink())) continue;
+    if (SKILL_FOLDER_SLOT_FILES.has(name)) {
+      if (!st.isFile()) return `${name} is not a regular file`;
+      continue;
+    }
+    if (name === "skills") {
+      if (!st.isDirectory()) return "skills is not a plain directory";
+      continue;
+    }
+    return `unexpected entry "${name}"`;
+  }
+  const skillsDir = path.join(dest, "skills");
+  const skills = existsSync(skillsDir) ? readdirSync(skillsDir).sort() : [];
+  if (skills.length !== 1 || skills[0] !== slug) {
+    return `skills/ must hold exactly "${slug}" (found ${skills.length ? skills.map((n) => `"${n}"`).join(", ") : "nothing"})`;
+  }
+  if (!lstatSync(path.join(skillsDir, slug)).isDirectory()) return `skills/${slug} is not a plain directory`;
+  return null;
+}
+
+/** Why a skillFolder slot's package.json is not the manifest derived from the lock entry, or null. */
+export function skillFolderManifestDefect(dest, entry) {
+  const manifestPath = path.join(dest, "package.json");
+  const rawManifest = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
+  return rawManifest === deriveSkillFolderManifest(entry)
+    ? null
+    : "package.json differs from the manifest derived from the lock entry";
+}
 
 /**
  * Re-verify an acquired slot against its lock entry (the marker-hit path). A
  * whole-repository entry: the tree hash of the slot and its package.json. A
- * skillFolder entry: the slot holds only the derived package.json (byte for
- * byte), `skills/<slug>/` and the marker, and the tree hash of the skill
- * folder matches.
+ * skillFolder entry: the slot holds only what acquisition writes
+ * (`skillFolderSlotDefect`), the tree hash of the skill folder matches, and
+ * the package.json is the derived manifest byte for byte.
  */
 function verifyAcquiredSlot(dest, entry, label) {
   const hashedDir = entry.skillFolder ? path.join(dest, "skills", skillFolderSlug(entry)) : dest;
   if (entry.skillFolder) {
-    const extra = readdirSync(dest).filter((n) => !SKILL_FOLDER_SLOT_ENTRIES.has(n));
-    const skills = existsSync(path.join(dest, "skills")) ? readdirSync(path.join(dest, "skills")) : [];
-    if (extra.length > 0 || skills.length !== 1 || skills[0] !== skillFolderSlug(entry)) {
+    const defect = skillFolderSlotDefect(dest, entry);
+    if (defect) {
       throw new Error(
-        `[prod-extension-acquisition] ${label}: ${dest} holds more than the pinned skill folder. Remove it and re-run.`,
+        `[prod-extension-acquisition] ${label}: ${dest} holds more than the pinned skill folder (${defect}). ` +
+          `Remove it and re-run.`,
       );
     }
   }
@@ -846,17 +890,12 @@ function verifyAcquiredSlot(dest, entry, label) {
         `locked treeSha256 ${entry.treeSha256} (content changed after acquisition). Remove ${dest} and re-run.`,
     );
   }
-  const manifestPath = path.join(dest, "package.json");
-  const rawManifest = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
   if (entry.skillFolder) {
-    if (rawManifest !== deriveSkillFolderManifest(entry)) {
-      throw new Error(
-        `[prod-extension-acquisition] ${label}: package.json differs from the manifest derived from the lock entry. ` +
-          `Remove ${dest} and re-run.`,
-      );
-    }
+    const defect = skillFolderManifestDefect(dest, entry);
+    if (defect) throw new Error(`[prod-extension-acquisition] ${label}: ${defect}. Remove ${dest} and re-run.`);
   } else {
-    verifyPackageManifest(rawManifest, entry, label);
+    const manifestPath = path.join(dest, "package.json");
+    verifyPackageManifest(existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "", entry, label);
   }
 }
 
