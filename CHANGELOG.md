@@ -325,6 +325,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`cinatra create-extension` makes an agent or an artifact in your own npm
+  scope.** The scaffold used to refuse any scope but `@cinatra-ai` for these two
+  kinds, and the `extension-kind-gate.mjs` it ships refused an artifact named
+  outside that scope, although an instance installs both kinds from any vendor
+  scope. `--scope <your-scope>` (or the scope prompt) now applies to every kind
+  but a skill, and the shipped check accepts an artifact named
+  `@<vendor>/<slug>-artifact` or `@<vendor>/<slug>-artifacts` for any vendor. The
+  default scope stays `@cinatra-ai`, and a scope that is not a lowercase npm scope
+  is still refused.
+
 - **The acknowledgement an external database takes now follows the database,
   not the flag that named it.** Pointing `cinatra install --infra=external` at a
   database you run yourself has always taken an eyes-open acknowledgement —

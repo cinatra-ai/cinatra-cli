@@ -14,10 +14,8 @@
 // side's wording reddens here. The rule data (pattern, kind words, host port
 // names) is pinned as literals because this repository cannot read the SDK.
 //
-// Fixtures use the scope `@example-org`. The artifact kind is the one exception:
-// its package name must be `@cinatra-ai/<slug>-artifact` (ARTIFACT_NAME_RE), so
-// its fixture is a scaffolded repo, run through the COPIED gate exactly as an
-// author's CI runs it.
+// Fixtures use the scope `@example-org`. The artifact fixture is a scaffolded
+// repo, run through the COPIED gate exactly as an author's CI runs it.
 
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

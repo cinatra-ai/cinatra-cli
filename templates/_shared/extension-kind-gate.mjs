@@ -77,7 +77,8 @@
 //     - connector → name @<vendor>/<slug>-connector; kind:"connector";
 //                    cinatra.visibility (when set) ∈ {admin,workspace}
 //                    (mirrors connector-handler.validate).
-//     - artifact  → name @cinatra-ai/<slug>-artifact; kind:"artifact"; NO
+//     - artifact  → name @<vendor>/<slug>-artifact or @<vendor>/<slug>-artifacts
+//                    (any vendor scope); kind:"artifact"; NO
 //                    cinatra.oas; mandatory valid cinatra.artifact descriptor;
 //                    cinatra block carries only {kind,apiVersion,artifact,
 //                    dependencies,roles,displayName,vendor,views,fieldRenderers,
@@ -2183,7 +2184,11 @@ export function validateConnector(packageRoot) {
 // ===========================================================================
 // artifact gate — mirror of packages/extensions/src/artifact-handler.validate.
 // ===========================================================================
-export const ARTIFACT_NAME_RE = /^@cinatra-ai\/[a-z0-9][a-z0-9-]*-artifact$/;
+// The name rule: a scoped name of any vendor whose slug ends in `-artifact` or
+// `-artifacts`. Every name it admits is a well-formed scoped name with the kind
+// at its end, so the install pipeline accepts it whether that pipeline reads the
+// kind from the ending of the name or from `cinatra.kind` alone.
+export const ARTIFACT_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-artifacts?$/;
 export const ARTIFACT_ALLOWED_CINATRA_KEYS = new Set(["kind", "apiVersion", "artifact", "dependencies", "roles", "displayName", "vendor", "views", "fieldRenderers", "dashboardContribution", "borderWords"]);
 
 const SKILL_REF_IS_INVALID = (s) => /\.md$/i.test(s) || /^\.{0,2}\//.test(s) || s.startsWith("/");
@@ -2511,7 +2516,7 @@ export function validateArtifactPackageShape(pkg) {
   if (typeof pkg?.name !== "string") {
     errors.push("package.json is missing `name`");
   } else if (!ARTIFACT_NAME_RE.test(pkg.name)) {
-    errors.push(`package name "${pkg.name}" does not match the kind-at-end convention @cinatra-ai/<slug>-artifact`);
+    errors.push(`package name "${pkg.name}" does not match the kind-at-end convention @<vendor>/<slug>-artifact or @<vendor>/<slug>-artifacts`);
   }
   if (cinatra.kind !== "artifact") {
     errors.push(`package.json must declare cinatra.kind: "artifact" (got ${JSON.stringify(cinatra.kind)})`);
