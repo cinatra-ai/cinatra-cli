@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -96,6 +96,67 @@ describe("cinatra create-extension argument routing (the kind token in `mode`)",
     expect(res.status, `stderr: ${res.stderr}`).toBe(0);
     const pkg = JSON.parse(readFileSync(path.join(workdir, "stripe-connector", "package.json"), "utf8"));
     expect(pkg.name).toBe("@acme/stripe-connector");
+  });
+});
+
+// cinatra#5561: an instance installs an agent and an artifact of any vendor
+// scope, so the scaffold does not lock these kinds to `@cinatra-ai`, and the
+// check it ships into the generated repo passes on what it generates. Each case
+// runs the COPIED `extension-kind-gate.mjs` inside the generated repo, as that
+// repo's own CI does. Fixtures use the made-up scope `@example-org`.
+describe("cinatra create-extension in the author's own scope", () => {
+  it.each([
+    ["agent", "@example-org/notes-agent"],
+    ["artifact", "@example-org/notes-artifact"],
+  ])("scaffolds a %s under --scope example-org and its shipped check passes", (kind, want) => {
+    const res = run(["create-extension", kind, "notes", "--scope", "example-org", "--yes"]);
+    expect(res.status, `stderr: ${res.stderr}`).toBe(0);
+    const dir = path.join(workdir, `notes-${kind}`);
+    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+    expect(pkg.name).toBe(want);
+    expect(pkg.cinatra.kind).toBe(kind);
+
+    const gate = spawnSync(process.execPath, ["extension-kind-gate.mjs", "--package-root", "."], {
+      encoding: "utf8",
+      cwd: dir,
+      timeout: 30_000,
+    });
+    expect(gate.status, `stdout: ${gate.stdout}\nstderr: ${gate.stderr}`).toBe(0);
+  });
+
+  it("refuses a scope that is not a lowercase npm scope and scaffolds nothing", () => {
+    const res = run(["create-extension", "artifact", "notes", "--scope", "Example_Org", "--yes"]);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toMatch(/must be a lowercase npm scope/);
+    expect(readdirSync(workdir)).toEqual([]);
+  });
+
+  async function copiedGate() {
+    const res = run(["create-extension", "artifact", "notes", "--yes"]);
+    expect(res.status, `stderr: ${res.stderr}`).toBe(0);
+    const file = path.join(workdir, "notes-artifact", "extension-kind-gate.mjs");
+    expect(existsSync(file)).toBe(true);
+    return import(pathToFileURL(file).href);
+  }
+  const nameErrors = (gate, name) =>
+    gate
+      .validateArtifactPackageShape({ name, cinatra: { kind: "artifact" } })
+      .filter((e) => e.startsWith("package name"));
+
+  it("the shipped check accepts an artifact of any vendor scope, singular or plural ending", async () => {
+    const gate = await copiedGate();
+    for (const name of ["@example-org/notes-artifact", "@example-org/notes-artifacts", "@cinatra-ai/notes-artifact"]) {
+      expect(nameErrors(gate, name), name).toEqual([]);
+    }
+  });
+
+  it("the shipped check refuses an artifact name that is not a well-formed scoped name", async () => {
+    const gate = await copiedGate();
+    for (const name of ["notes-artifact", "@Example-Org/notes-artifact", "@example-org/a/b-artifact", "@example-org/-artifact"]) {
+      expect(nameErrors(gate, name), name).toEqual([
+        `package name "${name}" does not match the kind-at-end convention @<vendor>/<slug>-artifact or @<vendor>/<slug>-artifacts`,
+      ]);
+    }
   });
 });
 

@@ -86,9 +86,7 @@ export function validateScope(bareScope, kind) {
     return errors;
   }
   const policy = KIND_SCOPE_POLICY[kind];
-  if (policy === "first-party-only" && scoped !== FIRST_PARTY_SCOPE) {
-    errors.push(`kind "${kind}" is first-party-only — scope must be ${FIRST_PARTY_SCOPE} (got ${scoped})`);
-  } else if (
+  if (
     policy === "first-party-plus-vendored" &&
     scoped !== FIRST_PARTY_SCOPE &&
     !VENDORED_SKILL_SCOPE_ALLOWLIST.has(scoped)

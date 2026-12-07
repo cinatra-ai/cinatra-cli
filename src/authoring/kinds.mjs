@@ -11,7 +11,7 @@
 /** The four extension kinds. `cinatra.kind` is always one of these. */
 export const EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"];
 
-/** The first-party npm scope. Most kinds are first-party-only. */
+/** The first-party npm scope. */
 export const FIRST_PARTY_SCOPE = "@cinatra-ai";
 
 /** Bare scope (no `@`) form used as the CLI default. */
@@ -19,14 +19,16 @@ export const DEFAULT_SCOPE = "cinatra-ai";
 
 /**
  * Which npm scopes a kind may use:
- *   - first-party-only          → must be @cinatra-ai.
- *   - any-scope                 → any vendor scope is allowed (connectors).
+ *   - any-scope                 → any vendor scope is allowed: the author's own
+ *                                 scope (connectors, agents, artifacts). An
+ *                                 instance installs an agent or an artifact of
+ *                                 any vendor scope, so the scaffold does too.
  *   - first-party-plus-vendored → @cinatra-ai or a vendored allowlist (skills).
  */
 export const KIND_SCOPE_POLICY = {
-  agent: "first-party-only",
+  agent: "any-scope",
   connector: "any-scope",
-  artifact: "first-party-only",
+  artifact: "any-scope",
   skill: "first-party-plus-vendored",
 };
 

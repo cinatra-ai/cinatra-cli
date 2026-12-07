@@ -14,8 +14,9 @@
 //         automatically if absent. Prompted for when omitted on a TTY.
 //
 // Options:
-//   --scope <scope>          npm scope (default cinatra-ai; connectors may use
-//                            any scope, skills may use a vendored scope)
+//   --scope <scope>          npm scope (default cinatra-ai; agents, artifacts and
+//                            connectors may use any scope, skills may use a
+//                            vendored scope)
 //   --display-name <name>    human display name (README H1)
 //   --description <text>     one-line description
 //   --dir <path>             parent directory to scaffold into (default cwd)
@@ -41,7 +42,7 @@
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 
-import { EXTENSION_KINDS, KIND_SCOPE_POLICY, DEFAULT_SCOPE } from "./kinds.mjs";
+import { EXTENSION_KINDS, DEFAULT_SCOPE } from "./kinds.mjs";
 import { scaffold, titleize } from "./scaffold.mjs";
 import { deriveSlug, baseOf } from "./naming.mjs";
 
@@ -127,12 +128,7 @@ export async function runCreateExtension(argv) {
     // ── scope ─────────────────────────────────────────────────────────────
     let scope = opts.scope;
     if (!scope) {
-      const policy = KIND_SCOPE_POLICY[kind];
-      if (policy === "first-party-only") {
-        scope = DEFAULT_SCOPE; // locked; no prompt
-      } else {
-        scope = await maybePrompt(rl, opts.yes, `npm scope [${DEFAULT_SCOPE}]: `, DEFAULT_SCOPE);
-      }
+      scope = await maybePrompt(rl, opts.yes, `npm scope [${DEFAULT_SCOPE}]: `, DEFAULT_SCOPE);
     }
 
     // ── display name + description ─────────────────────────────────────────
