@@ -85,6 +85,9 @@ import {
   readAcquisitionMarker,
   readDeclaredExtensionSpecs,
   readRequiredExtensionsLock,
+  skillFolderManifestDefect,
+  skillFolderSlotDefect,
+  skillFolderSlug,
 } from "./prod-extension-acquisition.mjs";
 
 export const SEED_OWNERSHIP_MARKER_FILENAME = ".cinatra-required-seed.json";
@@ -421,7 +424,11 @@ export async function verifyProdRequiredExtensions({
             },
           ),
         );
-      } else if (marker.resolvedSha !== entry.resolvedSha || marker.treeSha256 !== entry.treeSha256) {
+      } else if (
+        marker.resolvedSha !== entry.resolvedSha ||
+        marker.treeSha256 !== entry.treeSha256 ||
+        (marker.skillFolder ?? null) !== (entry.skillFolder ?? null)
+      ) {
         findings.push(
           finding(
             "lock-mismatch",
@@ -435,10 +442,32 @@ export async function verifyProdRequiredExtensions({
         );
       } else {
         // Marker agrees with the lock — re-hash the tree to prove the bytes
-        // still match (a marker is a CLAIM, not proof).
+        // still match (a marker is a CLAIM, not proof). A skillFolder entry
+        // (cinatra#5320) locks the hash of its `skills/<slug>/` folder only, so
+        // the rest of its slot is checked by acquisition's own shared slot
+        // check first; a slot that fails it is not hashed (nothing in it is
+        // followed).
+        const slotDefect = entry.skillFolder ? skillFolderSlotDefect(dest, entry) : null;
+        if (slotDefect) {
+          findings.push(
+            finding(
+              "lock-mismatch",
+              `on-disk directory ${relFromRoot(repoRoot, dest)} holds more than the pinned skill folder ` +
+                `(${slotDefect})`,
+              {
+                packageName: name,
+                remediation: "Remove the directory and run `cinatra extensions acquire-prod` to re-acquire.",
+              },
+            ),
+          );
+        }
         let actualTreeSha = null;
         try {
-          actualTreeSha = computeTreeSha256FromDir(dest);
+          if (!slotDefect) {
+            actualTreeSha = computeTreeSha256FromDir(
+              entry.skillFolder ? path.join(dest, "skills", skillFolderSlug(entry)) : dest,
+            );
+          }
         } catch (err) {
           findings.push(
             finding(
@@ -465,9 +494,19 @@ export async function verifyProdRequiredExtensions({
             ),
           );
         }
-        // package.json name/version vs the lock.
+        // package.json vs the lock: a skillFolder slot's manifest is derived
+        // from the lock entry and must match it byte for byte; any other
+        // package's name/version must match the lock.
         const pkgManifestPath = path.join(dest, "package.json");
-        if (existsSync(pkgManifestPath)) {
+        const manifestDefect = entry.skillFolder && !slotDefect ? skillFolderManifestDefect(dest, entry) : null;
+        if (manifestDefect) {
+          findings.push(
+            finding("lock-mismatch", `on-disk ${manifestDefect}`, {
+              packageName: name,
+              remediation: "Run `cinatra extensions acquire-prod` to re-acquire.",
+            }),
+          );
+        } else if (!entry.skillFolder && existsSync(pkgManifestPath)) {
           try {
             const m = JSON.parse(readFileSync(pkgManifestPath, "utf8"));
             if (m.name !== name || m.version !== entry.packageVersion) {
