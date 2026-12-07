@@ -22,11 +22,8 @@
 //    renderer is not wired — the type renders GENERICALLY with a "requires
 //    rebuild" indicator. It is never blank and never errors.
 //
-// FIRST-PARTY LOCK: shipping a renderer is available to first-party
-// (`@cinatra-ai/<slug>-artifact`) extensions only, until an external-vendor
-// publishing phase exists — which is why the scaffolder locks `kind:"artifact"`
-// to the `@cinatra-ai` scope. Do not relist your own props type: import it from
-// the SDK (the exact subpath below), which is the single source of truth.
+// Do not relist your own props type: import it from the SDK (the exact subpath
+// below), which is the single source of truth.
 import type { ArtifactRendererProps } from "@cinatra-ai/sdk-extensions/artifact-renderer-props";
 
 export default function {{pascalBase}}Detail(props: ArtifactRendererProps) {

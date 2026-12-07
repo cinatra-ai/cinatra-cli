@@ -864,8 +864,9 @@ Commands:
                     <kind>            agent | connector | artifact | skill.
                     [name]            Extension name; the \`-<kind>\` (or \`-skills\`)
                                       suffix is appended if absent. Prompted on a TTY.
-                    --scope <scope>   npm scope (default: cinatra-ai; connectors may
-                                      use any scope, skills a vendored scope).
+                    --scope <scope>   npm scope (default: cinatra-ai; agents, artifacts
+                                      and connectors may use any scope, skills a
+                                      vendored scope).
                     --display-name    Human display name (README H1).
                     --description     One-line description.
                     --dir <path>      Parent dir to scaffold into (default: cwd).
