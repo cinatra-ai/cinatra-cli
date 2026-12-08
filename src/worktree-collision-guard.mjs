@@ -12,16 +12,30 @@
 //   - makeDefaultGitImpl(repoRoot)
 //   - formatResult(result)
 
-import { boundFor, readChild } from "./child-bound.mjs";
+import { boundFor, childSubcommand, readChild } from "./child-bound.mjs";
 
 /** One git read of the guard: bounded from its spawn (the read class) and
- *  judged by its exit status. Its stdout after exit 0; null for any other
- *  answer; an expired bound throws the named failure (code CHILD_TIMEOUT), so
- *  a hung read is never an empty list. */
+ *  judged by its exit status. Its stdout after exit 0. Any other answer is a
+ *  named failure, never an empty list, because an empty list reads as "no
+ *  collision": an expired bound throws CHILD_TIMEOUT; a non-zero exit, a
+ *  signal or a spawn error throws GIT_READ_FAILED, whose message names the
+ *  read and the exit status or error code, never the output. */
 function readGit(args) {
   const r = readChild("git", args, { timeoutMs: boundFor("read"), stdio: ["ignore", "pipe", "pipe"] });
   if (r.code === "CHILD_TIMEOUT") throw r.error;
-  return r.ok ? r.stdout : null;
+  if (r.ok) return r.stdout;
+  const read = childSubcommand(args) ?? "git";
+  const why =
+    r.error?.code != null
+      ? `error ${r.error.code}`
+      : r.status !== null
+        ? `exit status ${r.status}`
+        : `killed by ${r.signal ?? "a signal"}`;
+  const err = new Error(
+    `\`git ${read}\` could not be read (${why}); the worktree collision check is refused, not taken as "no collision".`,
+  );
+  err.code = "GIT_READ_FAILED";
+  throw err;
 }
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,29}$/;
@@ -91,7 +105,6 @@ export function makeDefaultGitImpl(repoRoot) {
   return {
     listWorktrees() {
       const out = readGit(["-C", repoRoot, "worktree", "list", "--porcelain"]);
-      if (out === null) return [];
       const entries = [];
       let cur = {};
       for (const line of out.split("\n")) {
@@ -109,7 +122,6 @@ export function makeDefaultGitImpl(repoRoot) {
     },
     listBranches() {
       const out = readGit(["-C", repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads/"]);
-      if (out === null) return [];
       return out.split("\n").map((s) => s.trim()).filter(Boolean);
     },
   };
