@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   sanitizeWorktreeSlug,
   findCollisions,
+  makeDefaultGitImpl,
+  runCollisionCheck,
   formatResult,
 } from "../src/worktree-collision-guard.mjs";
 
@@ -146,5 +151,56 @@ describe("worktree-collision-guard / formatResult", () => {
     expect(
       formatResult({ verdict: "COLLISION", kind: "branch", slug: "x", branch: "x" })
     ).toMatch(/COLLISION.*branch.*slug=x.*branch=x/);
+  });
+});
+
+describe("worktree-collision-guard / a failed git read refuses", () => {
+  const missing = path.join(os.tmpdir(), "cinatra-guard-no-such-dir-323");
+  const refusedWith = (fn, text) => {
+    let caught = null;
+    try {
+      fn();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught?.code).toBe("GIT_READ_FAILED");
+    expect(caught.message).toContain(text);
+  };
+  // A PATH with no git in it: the spawn itself fails (ENOENT).
+  const withoutGit = (fn) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "cinatra-guard-nogit-"));
+    const saved = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      return fn();
+    } finally {
+      process.env.PATH = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("listWorktrees refuses a non-zero exit", () => {
+    refusedWith(() => makeDefaultGitImpl(missing).listWorktrees(), "exit status");
+  });
+
+  it("listBranches refuses a non-zero exit", () => {
+    refusedWith(() => makeDefaultGitImpl(missing).listBranches(), "exit status");
+  });
+
+  it("listWorktrees refuses a spawn error", () => {
+    refusedWith(() => withoutGit(() => makeDefaultGitImpl(missing).listWorktrees()), "ENOENT");
+  });
+
+  it("listBranches refuses a spawn error", () => {
+    refusedWith(() => withoutGit(() => makeDefaultGitImpl(missing).listBranches()), "ENOENT");
+  });
+
+  it("runCollisionCheck refuses instead of answering FREE when a read fails", () => {
+    refusedWith(() => runCollisionCheck({ slug: "foo", repoRoot: missing }), "exit status");
+  });
+
+  it("a successful empty read still answers no collision", () => {
+    const result = findCollisions({ slug: "foo", listWorktrees: () => [], listBranches: () => [] });
+    expect(result.verdict).toBe("FREE");
   });
 });
