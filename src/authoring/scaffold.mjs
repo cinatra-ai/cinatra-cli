@@ -35,14 +35,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "..", "..");
 export const TEMPLATES_ROOT = join(REPO_ROOT, "templates");
 
-/** Kinds that ship the self-contained extension-kind-gate.mjs.
+/** The workflow that calls Cinatra's shared extension check at a pinned commit.
  *
- * ALL FOUR kinds ship it (cinatra-cli#72 / hot-install): the shared gate now
- * runs the COMMON cross-kind rules (manifest shape, host ports, sdkAbiRange,
- * @/ + SDK-only import bans, host-peer value-import ban, README/license,
- * serverEntry preflight, schema-config) PLUS the kind-specific gate — so every
- * scaffolded repo catches what the install pipeline rejects BEFORE publishing. */
-const KINDS_WITH_GATE = new Set(EXTENSION_KINDS);
+ * Every kind gets the same file, so the pin has one place here. A new repository
+ * carries the call and no copy of the check (cinatra#3828). */
+export const SHARED_CHECK_CALLER = ".github/workflows/extension-conformance-gate.yml";
 
 /** The ASSISTANT FLAVOR (cinatra#1874 W1) is a VARIANT of the `agent` kind: an
  *  assistant is an agent-kind extension whose package-root cinatra/config.json
@@ -221,8 +218,7 @@ export function scaffold(opts) {
   // Opt-in artifact `ui` template (cinatra#1627 AC3): overlay the RSC renderer
   // stub + vendored-primitives seed (+ registry-item seed) and patch the
   // rendered package.json / README with the `cinatra.artifact.ui` manifest,
-  // exports subpath(s), and the React toolchain delta. Applied BEFORE the gate
-  // copy so the gate lands last (it is not part of the ui overlay).
+  // exports subpath(s), and the React toolchain delta.
   if (r.withUi) {
     written.push(...applyArtifactUiOverlay(targetDir, vars, { withRegistryItems: r.withRegistryItems }));
   }
@@ -233,24 +229,19 @@ export function scaffold(opts) {
   // accepts (fail-closed: unknown key / bad preferredTag / wrong abiVersion is
   // rejected at install). The agent template already packages "cinatra"
   // (package.json#files), so the config.json ships. Rendered AFTER the base tree
-  // so it merges into the existing cinatra/ directory; BEFORE the gate copy so
-  // the gate lands last. The install-time assistant⊕executor XOR is on the
-  // `access` block (never scaffolded here), so shipping the agent oas.json
-  // alongside the declaration is gate-clean at W1.
+  // so it merges into the existing cinatra/ directory. The install-time
+  // assistant⊕executor XOR is on the `access` block (never scaffolded here), so
+  // shipping the agent oas.json alongside the declaration is clean at W1.
   if (r.assistant) {
     const overlaySrc = join(TEMPLATES_ROOT, ASSISTANT_OVERLAY_DIR);
     if (!existsSync(overlaySrc)) throw new Error(`no assistant overlay template at ${overlaySrc}`);
     written.push(...renderTree(overlaySrc, targetDir, vars));
   }
 
-  // All kinds ship the shared self-contained kind gate (verbatim, not a
-  // template — it carries no placeholders).
-  if (KINDS_WITH_GATE.has(kind)) {
-    const gateSrc = join(TEMPLATES_ROOT, "_shared", "extension-kind-gate.mjs");
-    const gateDest = join(targetDir, "extension-kind-gate.mjs");
-    copyFileSync(gateSrc, gateDest);
-    written.push("extension-kind-gate.mjs");
-  }
+  // Every kind gets the caller of the shared check (verbatim, not a template —
+  // it carries no placeholders). Each kind's tree has .github/workflows/.
+  copyFileSync(join(TEMPLATES_ROOT, "_shared", SHARED_CHECK_CALLER), join(targetDir, SHARED_CHECK_CALLER));
+  written.push(SHARED_CHECK_CALLER);
 
   // Deduplicate (the ui overlay may re-render a path already present) + sort.
   const uniqueWritten = [...new Set(written)].sort();
@@ -291,7 +282,7 @@ export function applyArtifactUiOverlay(targetDir, vars, { withRegistryItems = fa
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 
   // exports subpath(s) — a stable import for the renderer (and registry item).
-  const exportsMap = { ".": "./src/index.ts", "./renderers/detail": "./src/renderers/detail.tsx" };
+  const exportsMap = { ".": "./src/index.ts", "./src/renderers/detail": "./src/renderers/detail.tsx" };
   if (withRegistryItems) exportsMap["./registry/sample-tile"] = "./src/registry/sample-tile.tsx";
   pkg.exports = exportsMap;
 

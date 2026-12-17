@@ -5,8 +5,6 @@
 //   - emits the RSC renderer stub + the vendored-primitives seed (+ registry seed),
 //   - patches package.json with a well-formed `cinatra.artifact.ui` block, the
 //     exports subpath(s), and the React toolchain delta (optional peers + devDeps),
-//   - keeps the generated repo GATE-CLEAN (the same self-contained kind gate the
-//     install pipeline mirrors — including the shape-screen of the ui block),
 //   - keeps the README contract (one H1; only allowed H2s) intact,
 //   - leaves NO unreplaced scaffold token and NO first-party dep leak,
 //   - and is REJECTED for non-artifact kinds.
@@ -24,7 +22,6 @@ import { execFileSync } from "node:child_process";
 import { describe, expect, it, beforeAll } from "vitest";
 
 import { scaffold } from "../src/authoring/scaffold.mjs";
-import { runGate, validateArtifactUiShape } from "../templates/_shared/extension-kind-gate.mjs";
 import {
   ARTIFACT_UI_SDK_ABI_RANGE,
   ARTIFACT_UI_ABI_VERSION,
@@ -52,7 +49,6 @@ const NON_DISTRIBUTABLE = [
   /(^|\/)\.gitignore$/,
   /(^|\/)\.npmrc$/,
   /(^|\/)renovate\.json$/,
-  /(^|\/)extension-kind-gate\.mjs$/,
   /\.test\./,
   /(^|\/)__tests__\//,
 ];
@@ -121,7 +117,7 @@ describe("artifact --with-ui: renderer template", () => {
         detail: { entry: "./src/renderers/detail.tsx", propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION },
       },
     });
-    expect(pkg.exports["./renderers/detail"]).toBe("./src/renderers/detail.tsx");
+    expect(pkg.exports["./src/renderers/detail"]).toBe("./src/renderers/detail.tsx");
     // React is an OPTIONAL peer (host-provided, external at bundle time) + a devDep.
     expect(pkg.peerDependencies.react).toBeTruthy();
     expect(pkg.peerDependenciesMeta.react).toEqual({ optional: true });
@@ -130,12 +126,6 @@ describe("artifact --with-ui: renderer template", () => {
     // The SDK peer stays pinned + optional.
     expect(pkg.peerDependencies["@cinatra-ai/sdk-extensions"]).toBe("^0.1.1");
     expect(pkg.peerDependenciesMeta["@cinatra-ai/sdk-extensions"]).toEqual({ optional: true });
-  });
-
-  it("the generated ui repo passes the shipped kind gate with no errors/warnings", () => {
-    const gate = runGate(ui.targetDir);
-    expect(gate.errors, gate.errors.join("\n")).toEqual([]);
-    expect(gate.warnings, gate.warnings.join("\n")).toEqual([]);
   });
 
   it("keeps the README contract + leaks no first-party dep into deps/devDeps", () => {
@@ -166,6 +156,7 @@ describe("artifact --with-ui: renderer template", () => {
       ".gitattributes",
       ".github/workflows/actions-pinned-gate.yml",
       ".github/workflows/ci.yml",
+      ".github/workflows/extension-conformance-gate.yml",
       ".github/workflows/gitignore-gate.yml",
       ".github/workflows/release.yml",
       ".github/workflows/source-leak-gate.yml",
@@ -173,7 +164,6 @@ describe("artifact --with-ui: renderer template", () => {
       ".npmrc",
       "LICENSE",
       "README.md",
-      "extension-kind-gate.mjs",
       "package.json",
       "renovate.json",
       "skills/sample-thing-matcher/SKILL.md",
@@ -186,7 +176,7 @@ describe("artifact --with-ui: renderer template", () => {
 });
 
 describe("artifact --with-registry-items: contributed registry item", () => {
-  it("adds a valid registryItems entry + the registry-item seed + exports, gate-clean", () => {
+  it("adds a valid registryItems entry + the registry-item seed + exports", () => {
     const dir = uiReg.targetDir;
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     expect(existsSync(join(dir, "src/registry/sample-tile.tsx"))).toBe(true);
@@ -201,8 +191,6 @@ describe("artifact --with-registry-items: contributed registry item", () => {
     expect(pkg.exports["./registry/sample-tile"]).toBe("./src/registry/sample-tile.tsx");
     // renderers still present alongside registryItems.
     expect(pkg.cinatra.artifact.ui.renderers.detail).toBeTruthy();
-    const gate = runGate(dir);
-    expect(gate.errors, gate.errors.join("\n")).toEqual([]);
   });
 });
 
@@ -224,59 +212,5 @@ describe("the ui overlay is artifact-only", () => {
         withUi: false,
       }),
     ).toThrow(/requires --with-ui/);
-  });
-});
-
-describe("the shipped gate shape-screens cinatra.artifact.ui (S5 renderers+registryItems parity)", () => {
-  const okBase = { abiVersion: 1, sdkAbiRange: "^2.4.0" };
-
-  it("accepts a registryItems-only ui block (no renderers)", () => {
-    const errors = validateArtifactUiShape({
-      ...okBase,
-      registryItems: [{ name: "stat-tile", entry: "./src/registry/stat-tile.tsx", type: "registry:ui", description: "x" }],
-    });
-    expect(errors).toEqual([]);
-  });
-
-  it("requires at least one of renderers/registryItems", () => {
-    const errors = validateArtifactUiShape({ ...okBase });
-    expect(errors.join("|")).toContain("at least one of");
-  });
-
-  it("rejects a registry item with an unknown type", () => {
-    const errors = validateArtifactUiShape({
-      ...okBase,
-      registryItems: [{ name: "x", entry: "./src/r/x.tsx", type: "registry:page", description: "d" }],
-    });
-    expect(errors.join("|")).toContain("registry:ui | registry:lib");
-  });
-
-  it("rejects a non-kebab registry item name and a duplicate name", () => {
-    const bad = validateArtifactUiShape({
-      ...okBase,
-      registryItems: [{ name: "StatTile", entry: "./src/r/a.tsx", type: "registry:ui", description: "d" }],
-    });
-    expect(bad.join("|")).toContain("lowercase-kebab");
-    const dup = validateArtifactUiShape({
-      ...okBase,
-      registryItems: [
-        { name: "tile", entry: "./src/r/a.tsx", type: "registry:ui", description: "d" },
-        { name: "tile", entry: "./src/r/b.tsx", type: "registry:ui", description: "d" },
-      ],
-    });
-    expect(dup.join("|")).toContain("duplicate registry item name");
-  });
-
-  it("rejects an uncontained registry item entry and a v1 renderer host-port request", () => {
-    const esc = validateArtifactUiShape({
-      ...okBase,
-      registryItems: [{ name: "tile", entry: "../evil.tsx", type: "registry:ui", description: "d" }],
-    });
-    expect(esc.join("|")).toContain("path-contained subpath");
-    const ports = validateArtifactUiShape({
-      ...okBase,
-      renderers: { detail: { entry: "./src/d.tsx", propsApiVersion: 1, ports: ["settings"] } },
-    });
-    expect(ports.join("|")).toContain("NO host ports");
   });
 });

@@ -23,8 +23,8 @@ it.
 Two concrete consequences for authors:
 
 1. **A connector setup page must be declarative data, not bundled React.**
-2. **Every author-time check the install pipeline runs, you can run locally**
-   with the shipped `extension-kind-gate.mjs` — for every kind, before publish.
+2. **The rules for extensions run in your own repository's CI**, through a call
+   to Cinatra's shared check — for every kind, before publish.
 
 ## 1. Connector setup pages: bundled-React → `schema-config`
 
@@ -94,34 +94,27 @@ Notes:
 is **not hot-installable** — a bundled-React connector can only ship by being
 bundled into the host build. Treat it as legacy; prefer `schema-config`.
 
-## 2. Run the gate locally — for every kind
+## 2. Call the shared check — for every kind
 
-`cinatra create-extension` ships `extension-kind-gate.mjs` into every scaffolded
-repo. It is self-contained (Node builtins only — runs unauthenticated, before the
-`@cinatra-ai` registry is reachable). Run it before you publish:
+`cinatra create-extension` writes `.github/workflows/extension-conformance-gate.yml`
+into every new repository. It calls Cinatra's shared extension check on every pull
+request and on every push to `main`. The repository keeps no copy of the check.
+
+For an existing extension, scaffold a throwaway extension with
+`cinatra create-extension`, copy that one file into your repository, and delete
+`extension-kind-gate.mjs` with the CI step that runs it.
+
+The file names one commit of `cinatra-ai/cinatra` twice: in the `uses:` line and
+in the `ref:` input. Advance both together to get newer rules.
+
+To run the check on your machine, use a checkout of `cinatra-ai/cinatra` with its
+dependencies installed:
 
 ```sh
-node extension-kind-gate.mjs --package-root .
+node scripts/extensions/conformance-gate.mjs --package <your extension's folder>
 ```
 
-It enforces the same author→host rules the install pipeline enforces, so a clean
-local run means the marketplace will not reject your package on these axes:
-
-- **Common (every kind):** `cinatra.kind` is one of the five; `apiVersion` is
-  `cinatra.ai/v1`; `dependencies` is a well-formed array; `requestedHostPorts`
-  are real host ports; `sdkAbiRange` parses; no `@/` host-internal imports; the
-  only first-party code deps are `@cinatra-ai/sdk-extensions` /
-  `@cinatra-ai/sdk-ui`; no host-peer VALUE import is reachable from `serverEntry`
-  (keep peers type-only or take values via `ctx`); a marketplace-ready README +
-  policy license; the `serverEntry` resolves (a SOURCE entry warns — the release
-  build produces the built `.mjs`); the retired `cinatra.migrations` JSON-DSL is
-  rejected; a `schema-config` connector carries a valid `configSchema`.
-- **Per kind:** agent OAS (no retired CRM primitive in LLM-visible strings),
-  connector manifest, artifact descriptor, skill naming, workflow BPMN sidecar.
-
-The gate **warns** (never fails) on things it cannot certify standalone — most
-commonly a SOURCE `serverEntry` that the release build will compile. That warning
-is expected in a source/dev repo.
+A failure names the rule, the file and what to change.
 
 ## Checklist
 
@@ -130,6 +123,6 @@ is expected in a source/dev repo.
       the legacy `bundled-react` path).
 - [ ] No host-internal (`@/…`) imports; only the SDK as a first-party code dep.
 - [ ] No host-peer VALUE import reachable from `serverEntry` (type-only or `ctx`).
-- [ ] `node extension-kind-gate.mjs --package-root .` is clean (warnings OK).
+- [ ] The repository calls the shared check, and the check is green.
 - [ ] `npm pack --dry-run` leaks no dev-only path.
 - [ ] Publish by cutting a GitHub Release tagged `v<version>`.

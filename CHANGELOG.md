@@ -325,15 +325,28 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A new extension calls Cinatra's shared extension check and carries no copy of
+  it.** `cinatra create-extension` used to write its own check script,
+  `extension-kind-gate.mjs`, into every new repository, where it went out of date.
+  Every kind now gets `.github/workflows/extension-conformance-gate.yml` instead,
+  which runs the shared check on every pull request and on every push to `main`.
+  The script and its tests are gone from this repository.
+
+- **A new connector declares who may use it.** `cinatra create-extension
+  connector` now writes `cinatra/config.json`, the file the shared check and the
+  install both require of a connector. It starts with the default scope `admin`;
+  change it to the scope your connector is meant for.
+
+- **A new artifact with a UI exports its renderer under the key the host reads.**
+  `create-extension artifact --with-ui` wrote `./renderers/detail`; the host and
+  the shared check look for `./src/renderers/detail`, which it writes now.
+
 - **`cinatra create-extension` makes an agent or an artifact in your own npm
   scope.** The scaffold used to refuse any scope but `@cinatra-ai` for these two
-  kinds, and the `extension-kind-gate.mjs` it ships refused an artifact named
-  outside that scope, although an instance installs both kinds from any vendor
-  scope. `--scope <your-scope>` (or the scope prompt) now applies to every kind
-  but a skill, and the shipped check accepts an artifact named
-  `@<vendor>/<slug>-artifact` or `@<vendor>/<slug>-artifacts` for any vendor. The
-  default scope stays `@cinatra-ai`, and a scope that is not a lowercase npm scope
-  is still refused.
+  kinds, although an instance installs both kinds from any vendor scope.
+  `--scope <your-scope>` (or the scope prompt) now applies to every kind but a
+  skill. The default scope stays `@cinatra-ai`, and a scope that is not a
+  lowercase npm scope is still refused.
 
 - **The acknowledgement an external database takes now follows the database,
   not the flag that named it.** Pointing `cinatra install --infra=external` at a

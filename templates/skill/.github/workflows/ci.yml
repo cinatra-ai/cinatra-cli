@@ -5,8 +5,9 @@ name: ci
 # Baseline gate (build job) applies to every kind: dep-shape classification,
 # install/typecheck/test (for standalone repos), and `npm pack --dry-run`.
 # The SKILL kind is content-only (SKILL.md directories, no TypeScript) so the
-# typecheck step is a no-op ("no tracked TS"), and there is no extra
-# kind-specific gate. The pack dry-run is the relevant pre-publish check.
+# typecheck step is a no-op ("no tracked TS").
+# The rules for extensions run in extension-conformance-gate.yml, which calls
+# Cinatra's shared extension check.
 
 on:
   push:
@@ -134,18 +135,3 @@ jobs:
       - name: Pack (dry run)
         # Validates package shape + publish payload without resolving peers.
         run: npm pack --dry-run
-
-  kind-gates:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-      - name: Skill manifest validation gate
-        # Validate this repo's skill manifest (name @<scope>/<slug>-skills or a
-        # declared cinatra.vendoredFrom bundle, kind:"skill") plus the common
-        # cross-kind rules, via the self-contained, zero-dependency gate shipped
-        # in this repo. Mirrors the authoritative install-pipeline rules.
-        run: node extension-kind-gate.mjs --package-root .

@@ -29,7 +29,7 @@
 //
 // The HEAVY, instance-dependent E2E (a real `install` → `status`/`doctor`/`db
 // migrate`/`backup`/`reset` against a live Docker stack, the `--on-conflict=
-// isolated` #57 repro, `create-extension` scaffold→kind-gate→pack) is NOT run
+// isolated` #57 repro, `create-extension` scaffold→pack) is NOT run
 // here by default — it needs Docker, a network clone of the cinatra monorepo,
 // and minutes of build time. Those are run by the closeout operator/CI against a
 // real host and recorded in the issue; this script is the fast, dependency-free

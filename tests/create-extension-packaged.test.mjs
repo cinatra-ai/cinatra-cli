@@ -32,8 +32,8 @@ describe("@cinatra-ai/cinatra tarball ships the create-extension authoring asset
     }
   });
 
-  it("ships the shared kind gate template", () => {
-    expect(files).toContain("templates/_shared/extension-kind-gate.mjs");
+  it("ships the caller of the shared extension check", () => {
+    expect(files).toContain("templates/_shared/.github/workflows/extension-conformance-gate.yml");
   });
 
   it("ships a package.json + README for every kind template", () => {
