@@ -332,6 +332,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   which runs the shared check on every pull request and on every push to `main`.
   The script and its tests are gone from this repository.
 
+- **A new connector declares who may use it.** `cinatra create-extension
+  connector` now writes `cinatra/config.json`, the file the shared check and the
+  install both require of a connector. It starts with the default scope `admin`;
+  change it to the scope your connector is meant for.
+
 - **`cinatra create-extension` makes an agent or an artifact in your own npm
   scope.** The scaffold used to refuse any scope but `@cinatra-ai` for these two
   kinds, although an instance installs both kinds from any vendor scope.

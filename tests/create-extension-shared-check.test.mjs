@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { EXTENSION_KINDS } from "../src/authoring/kinds.mjs";
+import { EXTENSION_KINDS, KIND_SCOPE_POLICY } from "../src/authoring/kinds.mjs";
 import { scaffold } from "../src/authoring/scaffold.mjs";
 import { fetchSharedCheck, readCaller, runSharedCheck } from "./helpers/shared-check.mjs";
 
@@ -30,21 +30,30 @@ function listFiles(dir, prefix = "") {
   });
 }
 
+// An author's own scope where the kind allows one, else the default scope.
+const scopeOf = (kind) => (KIND_SCOPE_POLICY[kind] === "any-scope" ? "example-org" : undefined);
+
 let root;
 let checkDir;
+let problem = "no repository has a caller"; // why there is no check to run
 const repos = new Map();
 
 beforeAll(() => {
   // The real path: the check does not start from a path with a link in it.
   root = realpathSync(mkdtempSync(join(tmpdir(), "cinatra-shared-check-")));
   for (const [label, options] of CASES) {
-    repos.set(label, scaffold({ ...options, scope: "example-org", targetParent: root }).targetDir);
+    repos.set(label, scaffold({ ...options, scope: scopeOf(options.kind), targetParent: root }).targetDir);
   }
   const caller = join(repos.get(CASES[0][0]), CALLER);
   if (!existsSync(caller)) return; // the tests below say so
-  checkDir = join(root, "shared-check");
-  mkdirSync(checkDir);
-  fetchSharedCheck(readCaller(readFileSync(caller, "utf8")), checkDir);
+  const dir = join(root, "shared-check");
+  mkdirSync(dir);
+  try {
+    fetchSharedCheck(readCaller(readFileSync(caller, "utf8")), dir);
+    checkDir = dir;
+  } catch (error) {
+    problem = error.message;
+  }
 }, 300_000);
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -70,7 +79,7 @@ describe.each(CASES.map(([label]) => [label]))("a new repository: %s", (label) =
   });
 
   it("passes the shared check", () => {
-    expect(checkDir, "the caller names a shared check to run").toBeDefined();
+    expect(checkDir, problem).toBeDefined();
     const { status, output } = runSharedCheck(checkDir, repos.get(label));
     expect(status, output).toBe(0);
     expect(output).toMatch(/^ *conform$/m);
@@ -78,7 +87,7 @@ describe.each(CASES.map(([label]) => [label]))("a new repository: %s", (label) =
 });
 
 it("the shared check refuses a new repository that breaks a rule", () => {
-  expect(checkDir, "the caller names a shared check to run").toBeDefined();
+  expect(checkDir, problem).toBeDefined();
   const { targetDir } = scaffold({ kind: "artifact", name: "broken", scope: "example-org", targetParent: root });
   const file = join(targetDir, "package.json");
   const pkg = JSON.parse(readFileSync(file, "utf8"));
