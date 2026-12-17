@@ -1,0 +1,90 @@
+// A new extension repository of every kind calls Cinatra's shared extension
+// check, carries no copy of a check script, and passes that check (cinatra#3828).
+// The check is fetched at the commit the generated caller pins.
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { EXTENSION_KINDS } from "../src/authoring/kinds.mjs";
+import { scaffold } from "../src/authoring/scaffold.mjs";
+import { fetchSharedCheck, readCaller, runSharedCheck } from "./helpers/shared-check.mjs";
+
+const CALLER = ".github/workflows/extension-conformance-gate.yml";
+const OLD_COPY = "extension-kind-gate";
+
+// Every kind, and every option that changes what a kind's repository holds.
+const CASES = [
+  ...EXTENSION_KINDS.map((kind) => [kind, { kind, name: "plain" }]),
+  ["agent --assistant", { kind: "agent", name: "helper", assistant: true }],
+  ["artifact --with-ui", { kind: "artifact", name: "drawn", withUi: true }],
+  ["artifact --with-registry-items", { kind: "artifact", name: "tiled", withUi: true, withRegistryItems: true }],
+];
+
+function listFiles(dir, prefix = "") {
+  return readdirSync(dir).flatMap((name) => {
+    const rel = prefix ? `${prefix}/${name}` : name;
+    return statSync(join(dir, name)).isDirectory() ? listFiles(join(dir, name), rel) : [rel];
+  });
+}
+
+let root;
+let checkDir;
+const repos = new Map();
+
+beforeAll(() => {
+  // The real path: the check does not start from a path with a link in it.
+  root = realpathSync(mkdtempSync(join(tmpdir(), "cinatra-shared-check-")));
+  for (const [label, options] of CASES) {
+    repos.set(label, scaffold({ ...options, scope: "example-org", targetParent: root }).targetDir);
+  }
+  const caller = join(repos.get(CASES[0][0]), CALLER);
+  if (!existsSync(caller)) return; // the tests below say so
+  checkDir = join(root, "shared-check");
+  mkdirSync(checkDir);
+  fetchSharedCheck(readCaller(readFileSync(caller, "utf8")), checkDir);
+}, 300_000);
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe.each(CASES.map(([label]) => [label]))("a new repository: %s", (label) => {
+  it("calls the shared check, enforcing, with both pins on one commit", () => {
+    const file = join(repos.get(label), CALLER);
+    expect(existsSync(file), `${CALLER} is written`).toBe(true);
+    const caller = readCaller(readFileSync(file, "utf8"));
+    expect(caller.repository).toBe("cinatra-ai/cinatra");
+    expect(caller.workflow).toBe(".github/workflows/extension-conformance-gate-reusable.yml");
+    expect(caller.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(caller.ref).toBe(caller.commit);
+    expect(caller.enforce).toBe("true");
+  });
+
+  it("carries no copy of the old check script and nothing that runs one", () => {
+    const dir = repos.get(label);
+    const naming = listFiles(dir).filter(
+      (rel) => rel.includes(OLD_COPY) || readFileSync(join(dir, rel), "utf8").includes(OLD_COPY),
+    );
+    expect(naming).toEqual([]);
+  });
+
+  it("passes the shared check", () => {
+    expect(checkDir, "the caller names a shared check to run").toBeDefined();
+    const { status, output } = runSharedCheck(checkDir, repos.get(label));
+    expect(status, output).toBe(0);
+    expect(output).toMatch(/^ *conform$/m);
+  }, 60_000);
+});
+
+it("the shared check refuses a new repository that breaks a rule", () => {
+  expect(checkDir, "the caller names a shared check to run").toBeDefined();
+  const { targetDir } = scaffold({ kind: "artifact", name: "broken", scope: "example-org", targetParent: root });
+  const file = join(targetDir, "package.json");
+  const pkg = JSON.parse(readFileSync(file, "utf8"));
+  pkg.cinatra.sdkAbiRange = "^2";
+  writeFileSync(file, JSON.stringify(pkg, null, 2));
+  const { status, output } = runSharedCheck(checkDir, targetDir);
+  expect(status, output).toBe(1);
+  expect(output).toContain("manifest.artifact-sdk-abi-range-present");
+}, 60_000);

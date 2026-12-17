@@ -7,7 +7,6 @@
 //   - manifest shape (cinatra.apiVersion/kind, license, semver),
 //   - first-party dep shape (no leaked @cinatra-ai deps; SDK is an optional peer),
 //   - README gate shape (one H1; allowed/ordered H2; no H3+),
-//   - the self-contained kind gate returns clean,
 //   - the npm pack packlist of the GENERATED repo leaks no non-distributable path.
 //
 // Plus two fold-specific guards Codex asked for:
@@ -25,8 +24,7 @@ import { execFileSync } from "node:child_process";
 
 import { describe, expect, it, beforeAll } from "vitest";
 
-import { scaffold, REPO_ROOT } from "../src/authoring/scaffold.mjs";
-import { runGate } from "../templates/_shared/extension-kind-gate.mjs";
+import { scaffold, REPO_ROOT, SHARED_CHECK_CALLER } from "../src/authoring/scaffold.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KINDS = ["agent", "connector", "artifact", "skill"];
@@ -63,7 +61,6 @@ const NON_DISTRIBUTABLE = [
   /(^|\/)\.gitignore$/,
   /(^|\/)\.npmrc$/,
   /(^|\/)renovate\.json$/,
-  /(^|\/)extension-kind-gate\.mjs$/,
   /\.test\./,
   /\.spec\./,
   /(^|\/)__tests__\//,
@@ -139,7 +136,7 @@ describe("create-extension authoring core — templates resolve from src/authori
     // The authoring core sits at src/authoring/, two levels up from repo root;
     // this asserts the two-levels-up resolve is correct.
     expect(existsSync(join(REPO_ROOT, "templates"))).toBe(true);
-    expect(existsSync(join(REPO_ROOT, "templates", "_shared", "extension-kind-gate.mjs"))).toBe(true);
+    expect(existsSync(join(REPO_ROOT, "templates", "_shared", SHARED_CHECK_CALLER))).toBe(true);
     for (const kind of KINDS) {
       expect(existsSync(join(REPO_ROOT, "templates", kind))).toBe(true);
     }
@@ -147,7 +144,7 @@ describe("create-extension authoring core — templates resolve from src/authori
 });
 
 describe.each(KINDS)("create-extension scaffolds a valid %s", (kind) => {
-  it("passes manifest + dep-shape + README + kind-gate invariants", () => {
+  it("passes manifest + dep-shape + README invariants", () => {
     const dir = results[kind].targetDir;
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
 
@@ -155,13 +152,6 @@ describe.each(KINDS)("create-extension scaffolds a valid %s", (kind) => {
     errors.push(...validateManifest(pkg, kind));
     errors.push(...validateDepShape(pkg));
     errors.push(...validateReadme(readFileSync(join(dir, "README.md"), "utf8")));
-
-    // ALL FOUR kinds now ship the self-contained gate (cinatra-cli#72): the
-    // common cross-kind rules + the per-kind gate catch what the install
-    // pipeline rejects, before publish.
-    expect(existsSync(join(dir, "extension-kind-gate.mjs")), `${kind} must ship extension-kind-gate.mjs`).toBe(true);
-    const gate = runGate(dir);
-    for (const e of gate.errors) errors.push(`kind-gate: ${e}`);
 
     expect(errors, errors.join("\n")).toEqual([]);
   });

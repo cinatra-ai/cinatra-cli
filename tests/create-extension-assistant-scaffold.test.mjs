@@ -13,8 +13,6 @@
 //     preferredTag, a non-empty persona + skillBundle, launch/delivery kinds),
 //   - carries NO connector `access` block, so the host install-time
 //     assistant⊕executor XOR is satisfied,
-//   - keeps the generated repo GATE-CLEAN (the config.json is inert to the
-//     shipped kind gate; the agent oas.json still validates),
 //   - ships the declaration in the npm packlist (package.json#files packs
 //     `cinatra`), leaks no non-distributable path, and leaves no unreplaced
 //     scaffold token,
@@ -35,7 +33,6 @@ import { execFileSync } from "node:child_process";
 import { describe, expect, it, beforeAll } from "vitest";
 
 import { scaffold } from "../src/authoring/scaffold.mjs";
-import { runGate } from "../templates/_shared/extension-kind-gate.mjs";
 
 // Mirror of the shared assistant-declaration parser's field contract (host:
 // packages/sdk-extensions/src/assistant-declaration.ts). Kept in lock-step with
@@ -53,7 +50,6 @@ const NON_DISTRIBUTABLE = [
   /(^|\/)\.gitignore$/,
   /(^|\/)\.npmrc$/,
   /(^|\/)renovate\.json$/,
-  /(^|\/)extension-kind-gate\.mjs$/,
   /\.test\./,
   /(^|\/)__tests__\//,
 ];
@@ -143,12 +139,6 @@ describe("agent --assistant: assistant declaration overlay", () => {
     expect("access" in cfg).toBe(false);
   });
 
-  it("keeps the generated repo gate-clean (config.json is inert to the kind gate)", () => {
-    const gate = runGate(asst.targetDir);
-    expect(gate.errors, gate.errors.join("\n")).toEqual([]);
-    expect(gate.warnings, gate.warnings.join("\n")).toEqual([]);
-  });
-
   it("packs the declaration (package.json#files includes cinatra) and leaks no non-distributable path", () => {
     const pkg = JSON.parse(readFileSync(join(asst.targetDir, "package.json"), "utf8"));
     expect(Array.isArray(pkg.files)).toBe(true);
@@ -170,6 +160,7 @@ describe("agent --assistant: assistant declaration overlay", () => {
       ".gitattributes",
       ".github/workflows/actions-pinned-gate.yml",
       ".github/workflows/ci.yml",
+      ".github/workflows/extension-conformance-gate.yml",
       ".github/workflows/gitignore-gate.yml",
       ".github/workflows/release.yml",
       ".github/workflows/source-leak-gate.yml",
@@ -179,7 +170,6 @@ describe("agent --assistant: assistant declaration overlay", () => {
       "README.md",
       "cinatra/config.json",
       "cinatra/oas.json",
-      "extension-kind-gate.mjs",
       "package.json",
       "renovate.json",
       "skills/sample-assistant-agent/SKILL.md",

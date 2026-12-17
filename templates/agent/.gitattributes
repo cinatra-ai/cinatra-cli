@@ -8,7 +8,6 @@
 .gitignore export-ignore
 .github export-ignore
 .github/** export-ignore
-extension-kind-gate.mjs export-ignore
 tsconfig.json export-ignore
 renovate.json export-ignore
 .npmrc export-ignore

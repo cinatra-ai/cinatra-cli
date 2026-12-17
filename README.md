@@ -836,10 +836,11 @@ kinds (`agent`, `connector`, `artifact`, `skill`):
 
     cinatra create-extension agent invoice-extractor
 
-It generates a complete, standalone repo (manifest, README, CI, kind gate, and
-kind-specific payload). The generated package pins `@cinatra-ai/sdk-extensions`
-as an optional peer; nothing is installed for you. Run `cinatra create-extension
---help` for the kinds and options.
+It generates a complete, standalone repo (manifest, README, CI with a call to
+Cinatra's shared extension check, and kind-specific payload). The generated
+package pins `@cinatra-ai/sdk-extensions` as an optional peer; nothing is
+installed for you. Run `cinatra create-extension --help` for the kinds and
+options.
 
 Add `--assistant` to the `agent` kind to also ship a `cinatra/config.json`
 assistant declaration — an agent-kind assistant the host adopts as a first-class
