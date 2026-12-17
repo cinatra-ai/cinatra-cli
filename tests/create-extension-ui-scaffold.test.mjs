@@ -117,7 +117,7 @@ describe("artifact --with-ui: renderer template", () => {
         detail: { entry: "./src/renderers/detail.tsx", propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION },
       },
     });
-    expect(pkg.exports["./renderers/detail"]).toBe("./src/renderers/detail.tsx");
+    expect(pkg.exports["./src/renderers/detail"]).toBe("./src/renderers/detail.tsx");
     // React is an OPTIONAL peer (host-provided, external at bundle time) + a devDep.
     expect(pkg.peerDependencies.react).toBeTruthy();
     expect(pkg.peerDependenciesMeta.react).toEqual({ optional: true });

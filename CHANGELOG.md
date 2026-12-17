@@ -337,6 +337,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   install both require of a connector. It starts with the default scope `admin`;
   change it to the scope your connector is meant for.
 
+- **A new artifact with a UI exports its renderer under the key the host reads.**
+  `create-extension artifact --with-ui` wrote `./renderers/detail`; the host and
+  the shared check look for `./src/renderers/detail`, which it writes now.
+
 - **`cinatra create-extension` makes an agent or an artifact in your own npm
   scope.** The scaffold used to refuse any scope but `@cinatra-ai` for these two
   kinds, although an instance installs both kinds from any vendor scope.

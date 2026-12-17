@@ -282,7 +282,7 @@ export function applyArtifactUiOverlay(targetDir, vars, { withRegistryItems = fa
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 
   // exports subpath(s) — a stable import for the renderer (and registry item).
-  const exportsMap = { ".": "./src/index.ts", "./renderers/detail": "./src/renderers/detail.tsx" };
+  const exportsMap = { ".": "./src/index.ts", "./src/renderers/detail": "./src/renderers/detail.tsx" };
   if (withRegistryItems) exportsMap["./registry/sample-tile"] = "./src/registry/sample-tile.tsx";
   pkg.exports = exportsMap;
 
