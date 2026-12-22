@@ -29,9 +29,13 @@ describe("parseSubmitArgs", () => {
 
 describe("describeSubmitTarget", () => {
   it("names only the origin of --app-url, never its user info, path or query", () => {
-    const text = describeSubmitTarget({
-      appUrl: "https://fake-user:fake-pass@inst.example.test/some/path?secret=fake-value",
-    });
+    // Built from parts at run time, so the file holds no credential-bearing URL.
+    const url = new URL("https://inst.example.test/some/path");
+    url.username = "fake-user";
+    url.password = "fake-pass";
+    url.searchParams.set("secret", "fake-value");
+    expect(url.href).toContain("fake-pass");
+    const text = describeSubmitTarget({ appUrl: url.href });
     expect(text).toBe("the instance https://inst.example.test");
     expect(text).not.toContain("fake-pass");
     expect(text).not.toContain("fake-value");
