@@ -60,7 +60,9 @@ export function parseSubmitArgs(args) {
     const flag = VALUE_FLAGS.find((f) => a === f || a.startsWith(`${f}=`));
     if (flag) {
       const v = a === flag ? args[++i] : a.slice(flag.length + 1);
-      if (v === undefined || v === "" || (a === flag && v.startsWith("--"))) {
+      // An empty `--description ""` stays allowed: it is omitted, as before.
+      const emptyAllowed = flag === "--description" && v === "";
+      if (v === undefined || (v === "" && !emptyAllowed) || (a === flag && v.startsWith("--"))) {
         throw new Error(`Missing value for ${flag}.\n${USAGE}`);
       }
       values[flag] = v;
@@ -74,6 +76,23 @@ export function parseSubmitArgs(args) {
     appUrl: values["--app-url"],
     profile: values["--profile"],
   };
+}
+
+/**
+ * What the progress message names for the instance: the origin of `--app-url`
+ * only, never its user info, path or query (they may carry a secret), or the
+ * profile name.
+ */
+export function describeSubmitTarget({ appUrl, profile }) {
+  if (appUrl) {
+    try {
+      const origin = new URL(appUrl).origin;
+      return origin && origin !== "null" ? `the instance ${origin}` : "the instance of --app-url";
+    } catch {
+      return "the instance of --app-url";
+    }
+  }
+  return `the instance of profile ${profile}`;
 }
 
 /** The marketplace token in the shell environment, or undefined (blank = unset). */
@@ -193,7 +212,7 @@ export async function runExtensionsSubmit(args) {
 
   process.stderr.write(
     `Submitting ${manifest.name}@${version} (${artifactSizeBytes.toLocaleString()} bytes) to the Cinatra Marketplace` +
-      (throughInstance ? ` through the instance ${appUrl ?? `profile ${profile}`}` : "") +
+      (throughInstance ? ` through ${describeSubmitTarget({ appUrl, profile })}` : "") +
       "…\n",
   );
 
