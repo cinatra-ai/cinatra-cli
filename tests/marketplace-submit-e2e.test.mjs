@@ -19,6 +19,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -192,6 +193,99 @@ describe("`cinatra extensions submit` — real command against a real MCP peer",
       expect(peer.frames, "no frames may reach the peer").toHaveLength(0);
     } finally {
       await peer.close();
+    }
+  }, 90_000);
+});
+
+/**
+ * A loopback stand-in for the instance route `POST /api/cli/extensions/submit`
+ * (cinatra#6600): it records each request and answers as the instance does
+ * after it submitted with its own stored marketplace login.
+ */
+async function startInstanceStub() {
+  const requests = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8").on("data", (d) => (body += d));
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          submission_id: "sub_via_instance",
+          target_final_identity: "@acme/widget@1.2.3",
+          status: "pending",
+          idempotent_replay: false,
+        }),
+      );
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    appUrl: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
+describe("`cinatra extensions submit` through an attached instance (cinatra#6600)", () => {
+  it("without a marketplace token in the shell, --app-url submits through the instance, which uses its stored login", async () => {
+    const instance = await startInstanceStub();
+    const peer = await startMarketplacePeer({ era: "legacyOnly" });
+    try {
+      const res = await runSubmit(
+        {
+          MARKETPLACE_BASE_URL: peer.baseUrl,
+          CINATRA_MARKETPLACE_VENDOR_TOKEN: "",
+          MARKETPLACE_INSTANCE_TOKEN: "",
+        },
+        ["--app-url", instance.appUrl, "--description", "via the instance"],
+      );
+      expect(res.status, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain("submission_id: sub_via_instance");
+      expect(res.stdout).toContain("status:        pending");
+
+      expect(instance.requests).toHaveLength(1);
+      const [req] = instance.requests;
+      expect(req.method).toBe("POST");
+      expect(req.url).toBe("/api/cli/extensions/submit");
+      // Loopback: the instance's dev-admin bypass authorizes; no marketplace
+      // credential travels from the CLI.
+      expect(req.headers.authorization).toBeUndefined();
+      const sent = JSON.parse(req.body);
+      expect(sent).toMatchObject({
+        namespace: "@acme",
+        extension_name: "widget",
+        version: "1.2.3",
+        description: "via the instance",
+      });
+      expect(sent.artifact_digest_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(sent.artifact_size_bytes).toBeGreaterThan(0);
+      expect(typeof sent.tarball_base64).toBe("string");
+      // The marketplace was not called by the CLI itself.
+      expect(peer.frames).toHaveLength(0);
+    } finally {
+      await peer.close();
+      await instance.close();
+    }
+  }, 90_000);
+
+  // red-first-pin: a marketplace token in the shell still takes precedence over --app-url
+  it("a marketplace token in the shell still takes precedence over --app-url", async () => {
+    const instance = await startInstanceStub();
+    const peer = await startMarketplacePeer({ era: "legacyOnly" });
+    try {
+      const res = await runSubmit(
+        { MARKETPLACE_BASE_URL: peer.baseUrl, CINATRA_MARKETPLACE_VENDOR_TOKEN: "vendor-token-4" },
+        ["--app-url", instance.appUrl],
+      );
+      expect(res.status, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain("submission_id: sub_123");
+      const call = peer.frames.find((f) => f.rpcMethod === "tools/call");
+      expect(call.requestHeaders.authorization).toBe("Bearer vendor-token-4");
+      expect(instance.requests).toHaveLength(0);
+    } finally {
+      await peer.close();
+      await instance.close();
     }
   }, 90_000);
 });

@@ -10,6 +10,14 @@
 //      verifies digest + size, stages the tarball into the hidden scope,
 //      and records a `pending` submission.
 //
+// Credential (cinatra#6600): a marketplace token in the shell environment
+// (`CINATRA_MARKETPLACE_VENDOR_TOKEN`, then `MARKETPLACE_INSTANCE_TOKEN`) takes
+// precedence and submits directly. Without one, `--app-url <instance>` or
+// `--profile <name>` submits THROUGH that instance
+// (`POST /api/cli/extensions/submit`): the instance sends the submission with
+// its own marketplace login (an env token on the instance, else the stored
+// login of an attached instance). The login never leaves the instance.
+//
 // Vendor surface intentionally minimal: no flags for `--namespace` etc. The
 // tarball's own `package.json` is the source of truth — that matches the
 // invariant we want to enforce at promotion time (reviewed bytes == installed
@@ -27,24 +35,93 @@ import {
   DEFAULT_REGISTRY_URL,
 } from "./extensions-dependency-gate.mjs";
 
+const USAGE =
+  "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"] " +
+  "[--app-url <url>|--profile <name>] [--skip-dependency-check]";
+
+/** The instance route that submits with the instance's own marketplace login. */
+export const INSTANCE_SUBMIT_PATH = "/api/cli/extensions/submit";
+
+const VALUE_FLAGS = ["--description", "--app-url", "--profile"];
+
+/**
+ * Parse the args AFTER `cinatra extensions submit`. A value flag takes the next
+ * arg (or `--flag=value`), so its value is never read as the tarball path.
+ *
+ * @param {string[]} args
+ * @returns {{ tarballPathArg: string|undefined, description: string|undefined,
+ *   appUrl: string|undefined, profile: string|undefined }}
+ */
+export function parseSubmitArgs(args) {
+  const values = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const flag = VALUE_FLAGS.find((f) => a === f || a.startsWith(`${f}=`));
+    if (flag) {
+      const v = a === flag ? args[++i] : a.slice(flag.length + 1);
+      if (v === undefined || v === "" || (a === flag && v.startsWith("--"))) {
+        throw new Error(`Missing value for ${flag}.\n${USAGE}`);
+      }
+      values[flag] = v;
+      continue;
+    }
+    if (!a.startsWith("--")) positional.push(a);
+  }
+  return {
+    tarballPathArg: positional[0],
+    description: values["--description"],
+    appUrl: values["--app-url"],
+    profile: values["--profile"],
+  };
+}
+
+/** The marketplace token in the shell environment, or undefined (blank = unset). */
+function shellMarketplaceToken() {
+  for (const key of ["CINATRA_MARKETPLACE_VENDOR_TOKEN", "MARKETPLACE_INSTANCE_TOKEN"]) {
+    const v = process.env[key]?.trim();
+    if (v) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Submit through the instance: it sends the submission to the marketplace with
+ * its own marketplace login. Lazy import so the direct path never loads the
+ * OAuth client.
+ */
+async function submitThroughInstance(submission, { appUrl, profile }) {
+  const { cliApiPostJson } = await import("./login.mjs");
+  return await cliApiPostJson(INSTANCE_SUBMIT_PATH, submission, { appUrl, profile });
+}
+
 /**
  * @param {string[]} args  the args AFTER `cinatra extensions submit`
  */
 export async function runExtensionsSubmit(args) {
-  const positional = args.filter((a) => !a.startsWith("--"));
-  const tarballPathArg = positional[0];
+  const { tarballPathArg, description, appUrl, profile } = parseSubmitArgs(args);
   if (!tarballPathArg) {
-    throw new Error(
-      "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"] [--skip-dependency-check]",
-    );
+    throw new Error(USAGE);
   }
   const tarballPath = resolvePath(process.cwd(), tarballPathArg);
 
-  const descriptionFlagIndex = args.indexOf("--description");
-  const description =
-    descriptionFlagIndex >= 0 && descriptionFlagIndex + 1 < args.length
-      ? args[descriptionFlagIndex + 1]
-      : undefined;
+  // Decide the road before any work: a shell token wins (direct submit); else a
+  // selected instance submits with its stored login; else nothing can submit.
+  const shellToken = shellMarketplaceToken();
+  const throughInstance = !shellToken && Boolean(appUrl || profile);
+  if (!shellToken && !throughInstance) {
+    throw new Error(
+      "No marketplace token set. Pass --app-url <instance> or --profile <name> to submit through " +
+        "an attached instance with its stored marketplace login, or export " +
+        "CINATRA_MARKETPLACE_VENDOR_TOKEN (CI vendor token) or MARKETPLACE_INSTANCE_TOKEN (local).",
+    );
+  }
+  if (shellToken && (appUrl || profile)) {
+    process.stderr.write(
+      "A marketplace token is set in the shell environment; it takes precedence, so the " +
+        "submission goes directly to the marketplace, not through the instance.\n",
+    );
+  }
 
   // Read tarball bytes from disk (the marketplace caps at 50 MiB — let the
   // server reject oversize rather than duplicating the constant here).
@@ -115,10 +192,12 @@ export async function runExtensionsSubmit(args) {
   const tarballBase64 = tarballBytes.toString("base64");
 
   process.stderr.write(
-    `Submitting ${manifest.name}@${version} (${artifactSizeBytes.toLocaleString()} bytes) to the Cinatra Marketplace…\n`,
+    `Submitting ${manifest.name}@${version} (${artifactSizeBytes.toLocaleString()} bytes) to the Cinatra Marketplace` +
+      (throughInstance ? ` through the instance ${appUrl ?? `profile ${profile}`}` : "") +
+      "…\n",
   );
 
-  const result = await callMarketplaceTool("extension_submit_for_review", {
+  const submission = {
     namespace,
     extension_name: extensionName,
     version,
@@ -126,7 +205,10 @@ export async function runExtensionsSubmit(args) {
     artifact_size_bytes: artifactSizeBytes,
     tarball_base64: tarballBase64,
     ...(description ? { description } : {}),
-  });
+  };
+  const result = throughInstance
+    ? await submitThroughInstance(submission, { appUrl, profile })
+    : await callMarketplaceTool("extension_submit_for_review", submission, { token: shellToken });
 
   process.stdout.write(
     `submission_id: ${result.submission_id}\n` +

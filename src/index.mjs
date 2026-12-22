@@ -611,6 +611,7 @@ Usage:
   cinatra extensions purge <packageName> --confirm <packageName> --digest <d>
                           [--reason <r>] [--app-url <url>] --yes
   cinatra extensions submit <tarball.tgz> [--description "<text>"]
+                          [--app-url <url>|--profile <name>]
   cinatra extensions reconcile [--plan|--apply] (--app-url <url>|--profile <name>)
                           [--json] [--plan-digest <digest>]
   cinatra extensions list [--json]
