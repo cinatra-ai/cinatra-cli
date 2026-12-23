@@ -419,6 +419,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`cinatra doctor` no longer requires a tool by name.** Its two tool-list
+  checks passed only when the instance listed one of two blog tools. Which tools
+  an instance lists depends on what is installed and changes between releases, so
+  a healthy instance could be reported as failing. `local-tools-list` now passes
+  when the authenticated list holds at least one tool, and `public-reachability`
+  passes when the public list holds every tool of the local list (with no local
+  list, at least one tool). Both lists are now read to their last page. A list
+  that never ends, and a page that is answered without a tool list or holds an
+  entry without a name, is a failure; one list may take 30 seconds in all, after
+  which its check is skipped. `--fix` therefore no longer runs `setup dev`
+  because a particular write tool is absent. The doctor no longer proves that any
+  one write tool exists.
+
 - **`cinatra instance wayflow start --instance <name>` now starts a runtime that
   can serve its instance.** Three things kept a runtime started this way from
   ever doing so. First, the container was never handed the key the runtime
