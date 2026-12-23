@@ -4,7 +4,9 @@
 // follows the pin and lists nothing of its own. Needs git, npm and the network.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const CALL = /^\s*uses:\s*([\w.-]+\/[\w.-]+)\/(\.github\/workflows\/[\w.-]+)@([0-9a-f]{40})\b/m;
 
@@ -44,6 +46,34 @@ export function fetchSharedCheck({ repository, workflow, commit }, dir) {
     ],
     { encoding: "utf8", stdio: "pipe" },
   );
+}
+
+const VERDICT = "scripts/audit/_lib/skill-packaging-verdict.mjs";
+const ALLOWLIST = "config/skill-fixture-allowlist.json";
+
+/**
+ * Core's packaging verdict at the commit checked out in `checkDir`: the module
+ * and the policy file core's install gate reads. The shared check does not run
+ * this verdict, so its two files are added to the checkout here.
+ */
+export async function fetchPackagingVerdict(checkDir) {
+  execFileSync("git", ["-C", checkDir, "sparse-checkout", "add", `/${VERDICT}`, `/${ALLOWLIST}`], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  const verdict = await import(pathToFileURL(join(checkDir, VERDICT)).href);
+  const policy = JSON.parse(readFileSync(join(checkDir, ALLOWLIST), "utf8"));
+  return { verdict, policy };
+}
+
+/** The verdict on a package that is not a skill, as the install gate asks for it. */
+export function nonSkillPackageViolations({ verdict, policy }, { packageName, kind, files }) {
+  return verdict.validateNonSkillExtensionPackage({
+    packageName,
+    kind,
+    skillMdPaths: files.filter((f) => f.split("/").pop() === verdict.SKILL_ROUTER_FILENAME),
+    allowlist: verdict.resolveFixtureAllowlist(policy, "__extension-repo__"),
+  });
 }
 
 /** Run the shared check in `checkDir` over `packageDir`: `{ status, output }`. */

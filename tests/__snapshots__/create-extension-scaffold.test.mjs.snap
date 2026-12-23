@@ -16,7 +16,6 @@ exports[`create-extension scaffolds a valid agent > matches the golden generated
   "cinatra/oas.json",
   "package.json",
   "renovate.json",
-  "skills/sample-thing-agent/SKILL.md",
   "tsconfig.json",
 ]
 `;
