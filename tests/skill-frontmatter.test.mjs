@@ -4,14 +4,14 @@
 //
 // Two halves:
 //   1. RENDERED-TEMPLATE conformance — scaffold every kind that ships a SKILL.md
-//      (skill, agent, artifact) and assert each rendered SKILL.md passes the
+//      (skill, artifact) and assert each rendered SKILL.md passes the
 //      validator and carries a quoted `name`/`description` (so an UNRENDERED
 //      template — `name: {{base}}` — can never be valid YAML and leak).
 //   2. VALIDATOR-UNIT parity — exercise every failure mode the upstream
 //      quick_validate.py enforces, plus the Cinatra rule that project keys are
 //      accepted under `metadata:` and rejected at the top level.
 
-import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,7 +27,7 @@ import {
 } from "../src/authoring/skill-frontmatter.mjs";
 
 // Kinds whose scaffold output includes at least one SKILL.md.
-const SKILL_KINDS = ["skill", "agent", "artifact"];
+const SKILL_KINDS = ["skill", "artifact"];
 
 function listSkillMd(dir, prefix = "") {
   const out = [];
@@ -62,7 +62,8 @@ describe.each(SKILL_KINDS)("rendered %s SKILL.md passes the validator", (kind) =
   it("every rendered SKILL.md is validator-valid", () => {
     const dir = results[kind].targetDir;
     const files = listSkillMd(dir);
-    expect(files.length, `${kind} should scaffold at least one SKILL.md`).toBeGreaterThan(0);
+    // Only a skill package must hold one; an instance refuses it in any other kind.
+    if (kind === "skill") expect(files.length, `${kind} should scaffold at least one SKILL.md`).toBeGreaterThan(0);
     for (const rel of files) {
       const content = readFileSync(join(dir, rel), "utf8");
       const v = validateSkillContent(content);
@@ -110,12 +111,12 @@ describe("UNRENDERED templates: quoting makes them non-leaking", () => {
   // file, not a YAML crash. We assert the template name/description are quoted.
   const TEMPLATE_SKILL_MD = [
     "templates/skill/skills/{{base}}/SKILL.md",
-    "templates/agent/skills/{{slug}}/SKILL.md",
     "templates/artifact/skills/{{base}}-matcher/SKILL.md",
   ];
   const repoRoot = join(import.meta.dirname, "..");
 
-  it.each(TEMPLATE_SKILL_MD)("%s quotes name and description in frontmatter", (rel) => {
+  // A template that no longer holds a SKILL.md has nothing to check.
+  it.each(TEMPLATE_SKILL_MD.filter((rel) => existsSync(join(repoRoot, rel))))("%s quotes name and description in frontmatter", (rel) => {
     const content = readFileSync(join(repoRoot, rel), "utf8");
     const fm = extractFrontmatter(content);
     expect(fm.ok).toBe(true);

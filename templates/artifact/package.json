@@ -5,8 +5,7 @@
   "description": "{{description}}",
   "type": "module",
   "files": [
-    "src",
-    "skills"
+    "src"
   ],
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -33,12 +32,27 @@
           ]
         }
       },
-      "skills": {
-        "matchers": [
-          "{{packageName}}:{{base}}-matcher"
-        ]
-      },
-      "matcherConfidenceThreshold": 0.7
+      "objectTypes": [
+        {
+          "type": "{{packageName}}:{{base}}",
+          "claim": "dedicated",
+          "dispositions": {
+            "projection": "artifact-safe",
+            "pinnable": true,
+            "snapshotPolicy": "content",
+            "sensitivity": "normal"
+          },
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      ]
     }
   }
 }
