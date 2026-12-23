@@ -11,7 +11,7 @@
 //      quick_validate.py enforces, plus the Cinatra rule that project keys are
 //      accepted under `metadata:` and rejected at the top level.
 
-import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -62,7 +62,8 @@ describe.each(SKILL_KINDS)("rendered %s SKILL.md passes the validator", (kind) =
   it("every rendered SKILL.md is validator-valid", () => {
     const dir = results[kind].targetDir;
     const files = listSkillMd(dir);
-    expect(files.length, `${kind} should scaffold at least one SKILL.md`).toBeGreaterThan(0);
+    // Only a skill package must hold one; an instance refuses it in any other kind.
+    if (kind === "skill") expect(files.length, `${kind} should scaffold at least one SKILL.md`).toBeGreaterThan(0);
     for (const rel of files) {
       const content = readFileSync(join(dir, rel), "utf8");
       const v = validateSkillContent(content);
@@ -114,7 +115,8 @@ describe("UNRENDERED templates: quoting makes them non-leaking", () => {
   ];
   const repoRoot = join(import.meta.dirname, "..");
 
-  it.each(TEMPLATE_SKILL_MD)("%s quotes name and description in frontmatter", (rel) => {
+  // A template that no longer holds a SKILL.md has nothing to check.
+  it.each(TEMPLATE_SKILL_MD.filter((rel) => existsSync(join(repoRoot, rel))))("%s quotes name and description in frontmatter", (rel) => {
     const content = readFileSync(join(repoRoot, rel), "utf8");
     const fm = extractFrontmatter(content);
     expect(fm.ok).toBe(true);

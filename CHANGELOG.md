@@ -337,6 +337,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   install both require of a connector. It starts with the default scope `admin`;
   change it to the scope your connector is meant for.
 
+- **A new artifact extension declares its own type and carries no skill.**
+  `cinatra create-extension artifact` put a matcher's `SKILL.md` into the
+  package, which an instance refuses, and declared no type for the instance to
+  register. The manifest now declares one type in
+  `cinatra.artifact.objectTypes`. Recognizing the type by a file's content needs
+  a matcher skill in a package of its own, which the scaffold does not create.
+
 - **A new artifact with a UI exports its renderer under the key the host reads.**
   `create-extension artifact --with-ui` wrote `./renderers/detail`; the host and
   the shared check look for `./src/renderers/detail`, which it writes now.
