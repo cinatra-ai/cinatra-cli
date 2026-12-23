@@ -10,7 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { EXTENSION_KINDS, KIND_SCOPE_POLICY } from "../src/authoring/kinds.mjs";
 import { scaffold } from "../src/authoring/scaffold.mjs";
-import { fetchSharedCheck, readCaller, runSharedCheck } from "./helpers/shared-check.mjs";
+import {
+  fetchPackagingVerdict, fetchSharedCheck, nonSkillPackageViolations, readCaller, runSharedCheck,
+} from "./helpers/shared-check.mjs";
 
 const CALLER = ".github/workflows/extension-conformance-gate.yml";
 const OLD_COPY = "extension-kind-gate";
@@ -84,6 +86,36 @@ describe.each(CASES.map(([label]) => [label]))("a new repository: %s", (label) =
     expect(status, output).toBe(0);
     expect(output).toMatch(/^ *conform$/m);
   }, 60_000);
+});
+
+// An instance refuses an artifact package that carries a SKILL.md, and registers
+// only the types its manifest declares (cinatra#5580).
+const ARTIFACTS = CASES.filter(([, { kind }]) => kind === "artifact").map(([label]) => [label]);
+describe.each(ARTIFACTS)("what an instance reads of a new repository: %s", (label) => {
+  const manifest = () => JSON.parse(readFileSync(join(repos.get(label), "package.json"), "utf8"));
+
+  it("passes core's packaging verdict", async () => {
+    expect(checkDir, problem).toBeDefined();
+    const core = await fetchPackagingVerdict(checkDir);
+    const { name: packageName, cinatra } = manifest();
+    const files = listFiles(repos.get(label));
+    const violations = (paths) => nonSkillPackageViolations(core, { packageName, kind: cinatra.kind, files: paths });
+    expect(violations(files)).toEqual([]);
+    // The verdict was really asked: one SKILL.md more and it refuses.
+    expect(violations([...files, "skills/extra/SKILL.md"]).map((v) => v.code)).toEqual(["skill-md-in-non-skill-package"]);
+  }, 60_000);
+
+  it("declares one type of its own and names no skill", () => {
+    const { name: packageName, cinatra } = manifest();
+    expect(cinatra.artifact.skills).toBeUndefined();
+    expect(cinatra.artifact.objectTypes).toHaveLength(1);
+    const [{ type, claim, schema }] = cinatra.artifact.objectTypes;
+    // Core registers a type only for the package its id names.
+    expect(type).toMatch(/^@[\w-]+\/[\w-]+:[\w-]+$/);
+    expect(type.split(":")[0]).toBe(packageName);
+    expect(claim).toBe("dedicated");
+    expect(schema.type).toBe("object");
+  });
 });
 
 it("the shared check refuses a new repository that breaks a rule", () => {

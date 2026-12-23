@@ -848,6 +848,11 @@ chat assistant (its own handle, persona, skill bundle, launch, and delivery):
 
     cinatra create-extension agent support-bot --assistant
 
+The `artifact` kind makes one package that declares an artifact type of its own,
+in `cinatra.artifact.objectTypes`; people and agents can give that type to
+content. Recognizing the type by a file's content needs a matcher skill, which is
+a separate `skill` package. The scaffold does not create it.
+
 ## Repo structure
 
 ```
