@@ -6,7 +6,8 @@
 //     creds-only must FAIL (the documented false-PASS trap).
 //   - an unreachable token endpoint / local /api/mcp / public URL / CMS is
 //     SKIPPED-with-warning, NEVER passed.
-//   - per-assertion verdicts (pass / fail / skip), incl. CMS-write tool presence.
+//   - per-assertion verdicts (pass / fail / skip); no tool is required by name,
+//     and the public list must hold every local tool.
 //   - dev-app clone presence.
 //   - SECRET BOUNDARY: no token/secret ever appears in an assertion object.
 //
@@ -28,7 +29,6 @@ import {
   doctorAssertLlmMcpAccess,
   doctorAssertDevAppsPresence,
   effectiveComposeProjectName,
-  DOCTOR_CMS_WRITE_TOOLS,
   LLM_MCP_SETTINGS_KEY,
   MCP_SETTINGS_KEY,
 } from "../src/index.mjs";
@@ -286,15 +286,15 @@ describe("gatherDoctorReport — full report", () => {
     return { [LLM_KEY]: provisionedLlm(), [MCP_KEY]: publicUrlRow() };
   }
 
-  it("happy path: token mint OK, local + public tools/list incl. CMS-write tool → those PASS", async () => {
+  it("happy path: token mint OK, local + public tools/list answer → those PASS", async () => {
     const TOKEN = "super-secret-token-NEVER-LOG";
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () =>
         jsonResponse(200, { access_token: TOKEN }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_wordpress_start" }, { name: "crm_contact_search" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }, { name: "crm_account_search" }] } }),
       "POST https://node.example.ts.net/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_account_search" }, { name: "crm_contact_search" }] } }),
     });
     const report = await gatherDoctorReport({
       client: createMetadataClient(baseStore()),
@@ -336,7 +336,7 @@ describe("gatherDoctorReport — full report", () => {
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_wordpress_start" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }] } }),
       "POST https://node.example.ts.net/api/mcp": () => {
         throw new Error("ETIMEDOUT");
       },
@@ -353,31 +353,68 @@ describe("gatherDoctorReport — full report", () => {
     expect(byId(report, "public-reachability").verdict).toBe("skip");
   });
 
-  it("local tools/list missing the CMS-write tool → FAIL (broad prefix would false-pass)", async () => {
-    const fetchImpl = makeFetch({
-      "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
-      "POST http://localhost:3000/api/mcp": () =>
-        // a LinkedIn publish tool must NOT satisfy the CMS-write requirement
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_linkedin_start" }, { name: "crm_contact_search" }] } }),
-      "POST https://node.example.ts.net/api/mcp": () => jsonResponse(200, { result: { tools: [] } }),
-    });
-    const report = await gatherDoctorReport({
+  // Both endpoints answer with the given names; a null list makes that endpoint
+  // unreachable.
+  async function reportForToolLists(localNames, publicNames) {
+    const answer = (names) => () => {
+      if (names === null) throw new Error("ECONNREFUSED");
+      return jsonResponse(200, { result: { tools: names.map((name) => ({ name })) } });
+    };
+    return gatherDoctorReport({
       client: createMetadataClient(baseStore()),
       schemaName: SCHEMA,
       env: ENV,
       repoRoot: process.cwd(),
-      fetchImpl,
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
+        "POST http://localhost:3000/api/mcp": answer(localNames),
+        "POST https://node.example.ts.net/api/mcp": answer(publicNames),
+      }),
       dockerImpl: NO_DOCKER,
     });
+  }
+
+  it("no tool is required by name: any non-empty list passes, locally and publicly", async () => {
+    const report = await reportForToolLists(["some_tool"], ["some_tool"]);
+    expect(byId(report, "local-tools-list").verdict).toBe("pass");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("an empty tools/list FAILS, locally and publicly", async () => {
+    const report = await reportForToolLists([], []);
     expect(byId(report, "local-tools-list").verdict).toBe("fail");
-    expect(byId(report, "local-tools-list").detail).toMatch(/no CMS-write tool/i);
+    expect(byId(report, "local-tools-list").detail).toMatch(/returned 0 tools/);
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+    expect(byId(report, "public-reachability").detail).toMatch(/returned 0 tools/);
+  });
+
+  it("an empty public list FAILS even when there is no local list", async () => {
+    const report = await reportForToolLists(null, []);
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+  });
+
+  it("no local list: a public list with one tool passes", async () => {
+    const report = await reportForToolLists(null, ["some_tool"]);
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("a public list that holds every local name and more passes", async () => {
+    const report = await reportForToolLists(["tool_a"], ["tool_b", "tool_a"]);
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("--fix plans no `setup dev` when no write tool is listed", async () => {
+    const report = await reportForToolLists(["some_tool"], ["some_tool"]);
+    expect(planDoctorFixActions(report)).not.toContain("setup");
   });
 
   it("creds-only (no public URL): token-mint still runs but public is SKIP, llm-mcp-access FAIL", async () => {
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }] } }),
     });
     const report = await gatherDoctorReport({
       client: createMetadataClient({ [LLM_KEY]: provisionedLlm(), [MCP_KEY]: {} }),
@@ -456,28 +493,13 @@ describe("gatherDoctorReport — full report", () => {
     expect(byId(report, "drupal-readiness").verdict).toBe("skip");
   });
 
-  it("public reachability: tools present but NO CMS-write tool → FAIL (stale/wrong endpoint; codex must-fix)", async () => {
-    const fetchImpl = makeFetch({
-      "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
-      "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
-      // public endpoint answers but exposes only generic tools (e.g. a stale,
-      // wrong instance) — must NOT pass the provider-facing gate.
-      "POST https://node.example.ts.net/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }, { name: "crm_account_search" }] } }),
-    });
-    const report = await gatherDoctorReport({
-      client: createMetadataClient(baseStore()),
-      schemaName: SCHEMA,
-      env: ENV,
-      repoRoot: process.cwd(),
-      fetchImpl,
-      dockerImpl: NO_DOCKER,
-    });
+  it("a public list that misses a local name FAILS (stale/wrong endpoint)", async () => {
+    const report = await reportForToolLists(["tool_a", "tool_b"], ["tool_a", "tool_c"]);
     expect(byId(report, "local-tools-list").verdict).toBe("pass");
     const pub = byId(report, "public-reachability");
     expect(pub.verdict).toBe("fail");
-    expect(pub.detail).toMatch(/no CMS-write tool/i);
+    expect(pub.detail).toMatch(/missing 1 of the 2 tool\(s\)/);
+    expect(planDoctorFixActions(report)).toContain("setup");
   });
 
   it("WP readiness: route present but a required plugin inactive → FAIL", async () => {
@@ -520,11 +542,6 @@ describe("gatherDoctorReport — full report", () => {
     const total = report.counts.pass + report.counts.fail + report.counts.skip;
     expect(total).toBe(report.assertions.length);
     expect(report.assertions.length).toBe(8);
-  });
-
-  it("DOCTOR_CMS_WRITE_TOOLS excludes LinkedIn publish tools", () => {
-    expect(DOCTOR_CMS_WRITE_TOOLS).toContain("blog_post_publish_wordpress_start");
-    expect(DOCTOR_CMS_WRITE_TOOLS).not.toContain("blog_post_publish_linkedin_start");
   });
 });
 
