@@ -1415,12 +1415,54 @@ describe("T9 the source of the Twenty services", () => {
       ["services:\n  constructor: { image: x }\n", /unknown service constructor/],
       ["services:\n  __proto__: { image: x }\n", /unknown service __proto__/],
       ["volumes:\n  other: {}\n", /unknown volume other/],
+      ["services:\n  x-twenty-init: { image: busybox, command: ['true'] }\n", /unknown service x-twenty-init/],
+      ["volumes:\n  x-data:\n", /unknown volume x-data/],
+      ["networks:\n  x-back:\n", /unknown network x-back/],
+      ["services:\n  twenty-worker: { profiles: [extra] }\n", /twenty-worker uses profiles,/],
+      ["volumes:\n  cinatra-twenty-db: { name: mine }\n", /the volume cinatra-twenty-db sets name/],
+      ["networks:\n  default: { name: mine }\n", /the network default sets name/],
     ]) {
       const dir = newCheckout();
       addConnectorCompose(dir, text);
       expectRefused(await bringUp(dir, { resolveConnectorConfig }), reason);
     }
     expect(resolveConnectorConfig).not.toHaveBeenCalled();
+  });
+
+  it("T9: an `x-` key is ignored where Compose ignores it, and an `x-` name is a name", async () => {
+    const { connectorTwentyProblems } = await twenty();
+    const base = resolvedConnectorCompose();
+    const dir = newCheckout();
+    addConnectorCompose(
+      dir,
+      connectorComposeText()
+        .replace("services:\n", "networks:\n  default: { x-note: 1 }\nservices:\n")
+        .replace("  twenty-db:\n", "  twenty-db:\n    x-note: 1\n")
+        .replace(/ {2}cinatra-twenty-db:\n/, "  cinatra-twenty-db: { x-note: 1 }\n"),
+    );
+    expect((await bringUp(dir, { resolveConnectorConfig: () => ({ config: { ...base, "x-note": 1 } }) })).error).toBeNull();
+    for (const [part, kind, entry] of [
+      ["services", "service", { image: "busybox", command: ["true"] }],
+      ["volumes", "volume", { name: "cinatra-twenty-dev_x-more" }],
+      ["networks", "network", { name: "cinatra-twenty-dev_x-more" }],
+    ]) {
+      expect(connectorTwentyProblems({ ...base, [part]: { ...base[part], "x-more": entry } })).toEqual([
+        `it declares the unknown ${kind} x-more`,
+      ]);
+    }
+  });
+
+  it("T9: a character that only Compose reads as a line break is refused, Windows line ends are not", async () => {
+    const resolveConnectorConfig = vi.fn(() => ({ config: resolvedConnectorCompose() }));
+    for (const [separator, code] of [["\r", "000D"], ["\u0085", "0085"], ["\u2028", "2028"], ["\u2029", "2029"]]) {
+      const dir = newCheckout();
+      addConnectorCompose(dir, `${connectorComposeText()}# note${separator}include: [other.yml]\n`);
+      expectRefused(await bringUp(dir, { resolveConnectorConfig }), new RegExp(`character U\\+${code},`));
+    }
+    expect(resolveConnectorConfig).not.toHaveBeenCalled();
+    const dir = newCheckout();
+    addConnectorCompose(dir, connectorComposeText().replaceAll("\n", "\r\n"));
+    expect((await bringUp(dir, { resolveConnectorConfig })).error).toBeNull();
   });
 
   it("T9: a name every object inherits is a name like any other in the resolved document", async () => {
@@ -1567,6 +1609,17 @@ describe.skipIf(!haveCompose)("T9 the connector's file through the real `docker 
       addConnectorCompose(dir, connectorComposeText({ dbPort }));
       expectRefused(await bringUp(dir), /twenty-db publishes every interface 5532 -> 5432\/tcp/);
     }
+  });
+
+  it("T9: Compose runs a service named `x-…`, and the file that declares one is refused", async () => {
+    const dir = newCheckout();
+    const file = addConnectorCompose(
+      dir,
+      connectorComposeText().replace("services:\n", "services:\n  x-twenty-init: { image: busybox }\n"),
+    );
+    const names = spawnSync("docker", ["compose", "-f", file, "config", "--services"], { encoding: "utf8" });
+    expect(names.stdout.split("\n")).toContain("x-twenty-init");
+    expectRefused(await bringUp(dir), /it declares the unknown service x-twenty-init/);
   });
 
   it("T9: a read-only mount and an external volume are refused as Compose resolves them", async () => {
