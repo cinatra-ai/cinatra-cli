@@ -3,8 +3,8 @@
 // validator rules (plus the metadata-only project-key allowance). cinatra-cli#44.
 //
 // Two halves:
-//   1. RENDERED-TEMPLATE conformance — scaffold every kind that ships a SKILL.md
-//      (skill, artifact) and assert each rendered SKILL.md passes the
+//   1. RENDERED-TEMPLATE conformance — scaffold the skill and artifact kinds and
+//      assert each rendered SKILL.md (only a skill package holds one) passes the
 //      validator and carries a quoted `name`/`description` (so an UNRENDERED
 //      template — `name: {{base}}` — can never be valid YAML and leak).
 //   2. VALIDATOR-UNIT parity — exercise every failure mode the upstream
@@ -26,7 +26,7 @@ import {
   ALLOWED_TOP_LEVEL_KEYS,
 } from "../src/authoring/skill-frontmatter.mjs";
 
-// Kinds whose scaffold output includes at least one SKILL.md.
+// Kinds whose rendered SKILL.md files are checked; only `skill` renders one.
 const SKILL_KINDS = ["skill", "artifact"];
 
 function listSkillMd(dir, prefix = "") {

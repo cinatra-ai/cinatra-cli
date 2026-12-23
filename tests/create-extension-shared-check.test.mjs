@@ -131,7 +131,7 @@ it("the shared check refuses a new repository that breaks a rule", () => {
 }, 60_000);
 
 // An instance refuses a package that is not a skill and carries a SKILL.md
-// (cinatra#5580). The artifact template still carries its matcher's skill.
+// (cinatra#5580).
 describe.each([["agent"], ["agent --assistant"]])("core's packaging verdict: %s", (label) => {
   it("accepts the new repository, whose prompt is in the flow", async () => {
     expect(checkDir, problem).toBeDefined();

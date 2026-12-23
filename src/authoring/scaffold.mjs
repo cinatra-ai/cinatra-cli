@@ -126,16 +126,17 @@ export function resolveInputs({
   const base = baseOf(slug, kind);
   const pkgName = packageName(bareScope, slug);
   const dn = displayName && displayName.trim() ? displayName.trim() : titleize(base);
-  // `displayName` is interpolated INSIDE double-quoted SKILL.md frontmatter
-  // (`description: "...the {{displayName}}..."`). Reject characters that would
-  // either break that quoting (`"`, `\`, a newline/CR) or be rejected by the
-  // skills validator (`<`, `>`) — otherwise a generated SKILL.md could fail to
-  // parse or fail validation. The default (titleized slug) never contains these.
+  // `displayName` is interpolated into generated files, among them quoted
+  // strings: JSON (an agent's cinatra/oas.json and assistant config.json, a
+  // connector's package.json) and a skill's SKILL.md frontmatter. Reject
+  // characters that would either break that quoting (`"`, `\`, a newline/CR) or
+  // be rejected by the skills validator (`<`, `>`). The default (titleized slug)
+  // never contains these.
   const badDisplayChars = [...new Set(dn.match(/["\\<>\r\n]/g) || [])];
   if (badDisplayChars.length) {
     errors.push(
       `displayName must not contain ${JSON.stringify(badDisplayChars.join(""))} ` +
-        `(it is embedded in SKILL.md frontmatter and the skills validator rejects < and >)`,
+        `(it is written into quoted strings in the generated files, and the skills validator rejects < and >)`,
     );
   }
   const desc =
