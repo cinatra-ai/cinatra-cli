@@ -39,6 +39,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { parse as parseYaml } from "yaml";
+
 import { INSTANCE_LOOPBACK_ADDRESS } from "./instance-runtime.mjs";
 
 /** The `.env.local` line that records this install's choice. */
@@ -121,6 +123,16 @@ const TWENTY_CONNECTOR_SHAPE = Object.freeze({
   "twenty-worker": { ports: [], mounts: ["cinatra-twenty-server:/app/packages/twenty-server/.local-storage"] },
 });
 
+/** Everything the connector's file may hold; any other key or name is refused,
+ *  so nothing reaches the shared stack, or is dropped from it, unseen. */
+const TWENTY_CONNECTOR_KEYS = Object.freeze({
+  file: ["name", "services", "networks", "volumes"],
+  service: [
+    "command", "container_name", "depends_on", "entrypoint", "environment", "healthcheck", "image",
+    "labels", "networks", "ports", "profiles", "restart", "volumes",
+  ],
+});
+
 // ---------------------------------------------------------------------------
 // The persisted choice.
 // ---------------------------------------------------------------------------
@@ -170,14 +182,13 @@ export function devTwentyComposePath(home = os.homedir()) {
 
 function labelsObject(labels) {
   if (Array.isArray(labels)) {
-    const out = {};
-    for (const entry of labels) {
-      const text = String(entry);
-      const eq = text.indexOf("=");
-      if (eq === -1) out[text] = "";
-      else out[text.slice(0, eq)] = text.slice(eq + 1);
-    }
-    return out;
+    return Object.fromEntries(
+      labels.map((entry) => {
+        const text = String(entry);
+        const eq = text.indexOf("=");
+        return eq === -1 ? [text, ""] : [text.slice(0, eq), text.slice(eq + 1)];
+      }),
+    );
   }
   return labels && typeof labels === "object" ? { ...labels } : {};
 }
@@ -261,8 +272,20 @@ function portMapping(port) {
   return `${ip || "every interface"} ${published || "any port"} -> ${target}/${String(protocol || "tcp").toLowerCase()}`;
 }
 
+/** One mount: a writable named volume as `source:target`; anything else about it
+ *  (read-only, another type, an option) is spelled out and so never matches. */
 function mountMapping(mount) {
-  return mount && typeof mount === "object" ? `${mount.source ?? mount.type}:${mount.target}` : String(mount);
+  if (!mount || typeof mount !== "object") return String(mount);
+  const { source, target, ...rest } = mount;
+  const extra = Object.entries(rest).filter(
+    ([key, value]) => !(key === "type" && value === "volume") && !(key === "read_only" && value === false) && !isEmpty(value),
+  );
+  return `${source}:${target}${extra.map(([key, value]) => ` ${key}=${JSON.stringify(value)}`).join("")}`;
+}
+
+/** Nothing set: null, undefined, or a mapping or list without entries. */
+function isEmpty(value) {
+  return value == null || (typeof value === "object" && Object.keys(value).length === 0);
 }
 
 /** The entries in one spelling, without order and without repeats, as one text. */
@@ -270,17 +293,35 @@ function listed(entries, spell) {
   return [...new Set((entries ?? []).map(spell))].sort().join(", ") || "none";
 }
 
+/** The keys of a mapping that are not in `known`; `x-` keys mean nothing to Compose. */
+function otherKeys(mapping, known) {
+  return Object.keys(mapping ?? {}).filter((key) => !known.includes(key) && !key.startsWith("x-"));
+}
+
+/** The names and keys of a compose document that the shared stack does not carry.
+ *  Read from the PARSED file, where `include`, `extends`, `env_file` and unused
+ *  parts still stand, and from the RESOLVED one, where Compose has the last word. */
+function connectorTwentyStrays(doc) {
+  return [
+    ...otherKeys(doc, TWENTY_CONNECTOR_KEYS.file).map((key) => `it uses ${key}, which the shared stack does not carry`),
+    ...otherKeys(doc?.services, Object.keys(DEV_TWENTY_SERVICES)).map((svc) => `it declares the unknown service ${svc}`),
+    ...Object.entries(doc?.services ?? {}).flatMap(([svc, s]) =>
+      otherKeys(s, TWENTY_CONNECTOR_KEYS.service).map((key) => `${svc} uses ${key}, which the shared stack does not carry`),
+    ),
+    ...otherKeys(doc?.networks, ["default"]).map((net) => `it declares the unknown network ${net}`),
+    ...otherKeys(doc?.volumes, DEV_TWENTY_VOLUMES).map((volume) => `it declares the unknown volume ${volume}`),
+  ];
+}
+
 /**
  * Why the connector's RESOLVED compose document cannot give the shared stack,
- * or an empty list. The document is judged whole: a part the shared stack would
- * drop (another service, network, secret or config) is a reason, never left out
- * in silence.
+ * or an empty list. What stays the connector's own choice: images, commands,
+ * environment, health checks, start order, labels and restart policy.
  */
 export function connectorTwentyProblems(resolved) {
-  const problems = [];
-  const services = resolved?.services ?? {};
+  const problems = connectorTwentyStrays(resolved);
   for (const [svc, container] of Object.entries(DEV_TWENTY_SERVICES)) {
-    const s = services[svc];
+    const s = resolved?.services?.[svc];
     if (!s) {
       problems.push(`it does not declare the service ${svc}`);
       continue;
@@ -288,7 +329,6 @@ export function connectorTwentyProblems(resolved) {
     if (s.container_name !== container) {
       problems.push(`${svc} is named ${s.container_name ?? "by Compose"}, not ${container}`);
     }
-    if (s.network_mode) problems.push(`${svc} sets network_mode ${s.network_mode}`);
     const { ports, mounts } = TWENTY_CONNECTOR_SHAPE[svc];
     const havePorts = listed(s.ports, portMapping);
     const wantPorts = listed(ports, String);
@@ -296,24 +336,21 @@ export function connectorTwentyProblems(resolved) {
     const haveMounts = listed(s.volumes, mountMapping);
     const wantMounts = listed(mounts, String);
     if (haveMounts !== wantMounts) problems.push(`${svc} mounts ${haveMounts}, not ${wantMounts}`);
+    if (Object.entries(s.networks ?? {}).some(([net, options]) => net !== "default" || !isEmpty(options))) {
+      problems.push(`${svc} sets options of its network`);
+    }
   }
-  for (const svc of Object.keys(services)) {
-    if (!DEV_TWENTY_SERVICES[svc]) problems.push(`it declares the unknown service ${svc}`);
-  }
-  for (const net of Object.keys(resolved?.networks ?? {})) {
-    if (net !== "default") problems.push(`it declares the unknown network ${net}`);
-  }
-  for (const key of Object.keys(resolved ?? {})) {
-    if (!["name", "services", "networks", "volumes"].includes(key) && !key.startsWith("x-")) {
-      problems.push(`it declares ${key}, which the shared stack does not carry`);
+  // The shared stack derives the names itself; every other setting (`external`,
+  // a driver, `internal`) would lead it to other data or another network.
+  for (const [kind, entries] of [["volume", resolved?.volumes], ["network", resolved?.networks]]) {
+    for (const [name, entry] of Object.entries(entries ?? {})) {
+      for (const [key, value] of Object.entries(entry ?? {})) {
+        if (key !== "name" && !isEmpty(value)) problems.push(`the ${kind} ${name} sets ${key}`);
+      }
     }
   }
   return problems;
 }
-
-/** An `include` or `extends` key, block or flow style, quoted or not. Compose
- *  leaves no trace of either in its resolved document, so the text is read. */
-const OTHER_FILE_KEY_RE = /(?:^|[\s{,])(["']?)(include|extends)\1\s*:/;
 
 /** The connector's resolved compose document, checked; every reason not to use
  *  it is thrown, so the checkout's own compose file is never used in its place. */
@@ -325,16 +362,15 @@ async function readConnectorCompose(file, targetDir, s) {
         "checkout, or pass --no-twenty to install without the CRM.",
     );
   };
-  let text;
+  let parsed;
   try {
-    text = readFileSync(file, "utf8");
+    // Merge keys on, as Compose reads them; a second document in the file is an error.
+    parsed = parseYaml(readFileSync(file, "utf8"), { merge: true, logLevel: "error" });
   } catch (err) {
-    refuse(`it cannot be read (${err.code ?? err.message})`);
+    refuse(`it cannot be read (${err.code ?? "error"}: ${String(err.message).split("\n")[0]})`);
   }
-  for (const line of text.split(/\r?\n/)) {
-    const key = line.trimStart().startsWith("#") ? null : line.match(OTHER_FILE_KEY_RE);
-    if (key) refuse(`it uses \`${key[2]}\`, and the services must stand in this one file`);
-  }
+  const strays = connectorTwentyStrays(parsed);
+  if (strays.length > 0) refuse(strays.join("; "));
   const { config, reason } = await s.resolveConnectorConfig(file, targetDir);
   if (!config) refuse(reason);
   const problems = connectorTwentyProblems(config);

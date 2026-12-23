@@ -332,9 +332,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   when it is absent. The stack is the same from both: project, container names,
   loopback ports, volumes and logins, so an existing stack is reused and keeps
   its data. The connector's file binds each image to a digest. A connector file
-  that is there but cannot be used stops the command with the reason; the
-  checkout's file is then not used in its place. One line names the file that
-  was used.
+  that is there but cannot be used, or that holds a part the shared stack does
+  not carry (`include`, `extends`, another service, a read-only or external
+  volume), stops the command with the reason; the checkout's file is then not
+  used in its place. One line names the file that was used. The package `yaml`
+  is a new dependency.
 
 - **A new extension calls Cinatra's shared extension check and carries no copy of
   it.** `cinatra create-extension` used to write its own check script,

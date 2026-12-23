@@ -1289,7 +1289,7 @@ function identity(doc) {
       {
         name: doc.services[svc].container_name,
         ports: (doc.services[svc].ports ?? []).map((p) => `${p.host_ip} ${p.published} ${p.target} ${p.protocol}`),
-        volumes: doc.services[svc].volumes.map((v) => `${v.source}:${v.target}`),
+        volumes: doc.services[svc].volumes,
       },
     ]),
   );
@@ -1375,7 +1375,7 @@ describe("T9 the source of the Twenty services", () => {
   it("T9: a file that is there but cannot be read or resolved is an error, never the checkout's file", async () => {
     const folder = newCheckout();
     mkdirSync(path.join(folder, CONNECTOR_COMPOSE), { recursive: true });
-    expectRefused(await bringUp(folder), /it cannot be read \(EISDIR\)/);
+    expectRefused(await bringUp(folder), /it cannot be read \(EISDIR: /);
 
     const broken = newCheckout();
     addConnectorCompose(broken);
@@ -1383,23 +1383,74 @@ describe("T9 the source of the Twenty services", () => {
     expectRefused(await bringUp(broken, { resolveConnectorConfig }), /config failed \(exit 15\): yaml: line 3/);
   });
 
-  it("T9: `include` and `extends` are refused in every spelling, and a comment that names them is not", async () => {
+  it("T9: `include` and `extends` are refused in every spelling, and a comment or a value that names them is not", async () => {
     const resolveConnectorConfig = vi.fn(() => ({ config: resolvedConnectorCompose() }));
-    for (const [text, key] of [
-      ["include:\n  - other.yml\n", "include"],
-      ['"include": [other.yml]\n', "include"],
-      ["services:\n  twenty-db:\n    extends:\n      file: other.yml\n", "extends"],
-      ["services:\n  twenty-db: { image: x, 'extends' : { service: y } }\n", "extends"],
+    for (const [text, reason] of [
+      ["include:\n  - other.yml\n", /it uses include,/],
+      ['"include": [other.yml]\n', /it uses include,/],
+      ["? include\n: [other.yml]\n", /it uses include,/],
+      ['{ "\\x69nclude": [other.yml] }\n', /it uses include,/],
+      ["services:\n  twenty-db:\n    extends:\n      file: other.yml\n", /twenty-db uses extends,/],
+      ["services:\n  twenty-db: { image: x, 'extends' : { service: y } }\n", /twenty-db uses extends,/],
+      ["services:\n  twenty-db:\n    ? extends\n    : { file: other.yml }\n", /twenty-db uses extends,/],
+      ["x-base: &base { extends: { file: other.yml } }\nservices:\n  twenty-db:\n    <<: *base\n", /twenty-db uses extends,/],
+      ["services: {}\n---\ninclude: [other.yml]\n", /it cannot be read \(MULTIPLE_DOCS: /],
     ]) {
       const dir = newCheckout();
       addConnectorCompose(dir, text);
-      expectRefused(await bringUp(dir, { resolveConnectorConfig }), new RegExp(`it uses .${key}.`));
+      expectRefused(await bringUp(dir, { resolveConnectorConfig }), reason);
     }
     expect(resolveConnectorConfig).not.toHaveBeenCalled();
 
     const dir = newCheckout();
-    addConnectorCompose(dir, `# include: nothing\n  # extends: nothing\n${connectorComposeText()}`);
+    addConnectorCompose(dir, `${connectorComposeText()}# include: no\nx-note: "a, extends: b" # extends: no\n`);
     expect((await bringUp(dir, { resolveConnectorConfig })).error).toBeNull();
+  });
+
+  it("T9: what Compose resolves away or leaves out is refused from the parsed file", async () => {
+    const resolveConnectorConfig = vi.fn(() => ({ config: resolvedConnectorCompose() }));
+    for (const [text, reason] of [
+      ["services:\n  twenty-db: { env_file: other.env }\n", /twenty-db uses env_file,/],
+      ["secrets:\n  key: { file: key }\n", /it uses secrets,/],
+      ["services:\n  constructor: { image: x }\n", /unknown service constructor/],
+      ["services:\n  __proto__: { image: x }\n", /unknown service __proto__/],
+      ["volumes:\n  other: {}\n", /unknown volume other/],
+    ]) {
+      const dir = newCheckout();
+      addConnectorCompose(dir, text);
+      expectRefused(await bringUp(dir, { resolveConnectorConfig }), reason);
+    }
+    expect(resolveConnectorConfig).not.toHaveBeenCalled();
+  });
+
+  it("T9: a name every object inherits is a name like any other in the resolved document", async () => {
+    const { connectorTwentyProblems } = await twenty();
+    for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      const own = (value) => JSON.parse(`{${JSON.stringify(name)}: ${JSON.stringify(value)}}`);
+      const base = resolvedConnectorCompose();
+      expect(connectorTwentyProblems({ ...base, services: { ...base.services, ...own({ image: "x" }) } })).toEqual([
+        `it declares the unknown service ${name}`,
+      ]);
+      expect(connectorTwentyProblems({ ...base, volumes: { ...base.volumes, ...own({ name: "x" }) } })).toEqual([
+        `it declares the unknown volume ${name}`,
+      ]);
+      expect(connectorTwentyProblems({ ...base, networks: { ...base.networks, ...own({ name: "x" }) } })).toEqual([
+        `it declares the unknown network ${name}`,
+      ]);
+      expect(connectorTwentyProblems({ ...base, ...own("x") })).toEqual([`it uses ${name}, which the shared stack does not carry`]);
+      const db = { ...base.services["twenty-db"], ...own("x") };
+      expect(connectorTwentyProblems({ ...base, services: { ...base.services, "twenty-db": db } })).toEqual([
+        `twenty-db uses ${name}, which the shared stack does not carry`,
+      ]);
+    }
+  });
+
+  it("T9: a label named like an inherited property is kept", async () => {
+    const { renderDevTwentyCompose } = await twenty();
+    const doc = resolvedConnectorCompose();
+    doc.services["twenty-worker"].labels = ["__proto__=x", "plain"];
+    const { labels } = renderDevTwentyCompose(doc).services["twenty-worker"];
+    expect(Object.entries(labels).slice(0, 2)).toEqual([["__proto__", "x"], ["plain", ""]]);
   });
 
   it("T9: a published port is judged the same in every equivalent spelling", async () => {
@@ -1437,13 +1488,24 @@ describe("T9 the source of the Twenty services", () => {
     const cases = [
       [(d) => { delete d.services["twenty-db"].ports[0].host_ip; }, /twenty-db publishes every interface 5532 -> 5432\/tcp/],
       [(d) => { d.services["twenty-worker"].ports = [{ target: 3000, protocol: "tcp" }]; }, /twenty-worker publishes .*, not none/],
-      [(d) => { d.services["twenty-server"].network_mode = "host"; }, /twenty-server sets network_mode host/],
+      [(d) => { d.services["twenty-server"].network_mode = "host"; }, /twenty-server uses network_mode,/],
       [(d) => { d.services["twenty-server"].container_name = "other-1"; }, /twenty-server is named other-1, not cinatra-twenty-1/],
       [(d) => { delete d.services["twenty-worker"]; }, /does not declare the service twenty-worker/],
       [(d) => { d.services["twenty-db"].volumes[0].source = "other-data"; }, /twenty-db mounts other-data:/],
       [(d) => { d.services["twenty-init"] = { image: "x" }; }, /unknown service twenty-init/],
       [(d) => { d.networks.back = { name: "back" }; }, /unknown network back/],
-      [(d) => { d.secrets = { key: { file: "key" } }; }, /it declares secrets/],
+      [(d) => { d.secrets = { key: { file: "key" } }; }, /it uses secrets,/],
+      [(d) => { d.services["twenty-db"].volumes[0].read_only = true; }, /twenty-db mounts cinatra-twenty-db:\S+ read_only=true, not /],
+      [(d) => { d.services["twenty-db"].volumes[0].volume = { nocopy: true }; }, /twenty-db mounts .* volume=\{"nocopy":true\}, not /],
+      [(d) => { d.services["twenty-db"].volumes[0].type = "bind"; }, /twenty-db mounts .* type="bind", not /],
+      [(d) => { d.services["twenty-db"].volumes_from = ["other:ro"]; }, /twenty-db uses volumes_from,/],
+      [(d) => { d.services["twenty-db"].tmpfs = ["/data"]; }, /twenty-db uses tmpfs,/],
+      [(d) => { d.services["twenty-server"].privileged = true; }, /twenty-server uses privileged,/],
+      [(d) => { d.services["twenty-server"].networks = { default: { aliases: ["x"] } }; }, /twenty-server sets options of its network/],
+      [(d) => { d.volumes["cinatra-twenty-db"].external = true; }, /the volume cinatra-twenty-db sets external/],
+      [(d) => { d.volumes["cinatra-twenty-db"].driver_opts = { device: "/x" }; }, /the volume cinatra-twenty-db sets driver_opts/],
+      [(d) => { d.volumes.other = { name: "other" }; }, /unknown volume other/],
+      [(d) => { d.networks.default.external = true; }, /the network default sets external/],
     ];
     for (const [change, reason] of cases) {
       const dir = newCheckout();
@@ -1477,6 +1539,7 @@ describe.skipIf(!haveCompose)("T9 the connector's file through the real `docker 
     expect(result.core).not.toHaveBeenCalled();
     const fromCore = await bringUp(newCheckout());
     expect(identity(result.doc)).toEqual(identity(fromCore.doc));
+    expect(result.doc.volumes).toEqual(fromCore.doc.volumes);
     const { environment, image } = result.doc.services["twenty-server"];
     expect(environment).toEqual({ SERVER_URL: "http://localhost:3300", ENCRYPTION_KEY: "from-the-checkout" });
     expect(image).toBe(`twentycrm/twenty:dev-tag@${DIGEST}`);
@@ -1506,9 +1569,22 @@ describe.skipIf(!haveCompose)("T9 the connector's file through the real `docker 
     }
   });
 
+  it("T9: a read-only mount and an external volume are refused as Compose resolves them", async () => {
+    const text = connectorComposeText();
+    for (const [changed, reason] of [
+      [text.replace("/postgresql/data", "/postgresql/data:ro"), /twenty-db mounts .* read_only=true, not /],
+      [text.replace("  cinatra-twenty-db:\n", "  cinatra-twenty-db: { external: true }\n"), /the volume cinatra-twenty-db sets external/],
+    ]) {
+      expect(changed).not.toBe(text);
+      const dir = newCheckout();
+      addConnectorCompose(dir, changed);
+      expectRefused(await bringUp(dir), reason);
+    }
+  });
+
   it("T9: a file Compose cannot read is an error, and a line of the env file is never repeated", async () => {
     const broken = newCheckout();
-    addConnectorCompose(broken, "services: [\n");
+    addConnectorCompose(broken, connectorComposeText().replace("command: [", "depends_on: [nothing]\n    command: ["));
     expectRefused(await bringUp(broken), /docker compose config failed \(exit \d+\): \S/);
 
     const badEnv = newCheckout();
