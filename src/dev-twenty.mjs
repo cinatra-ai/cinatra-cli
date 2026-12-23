@@ -22,12 +22,19 @@
 // variable of this process: never an argument of another process, a log line,
 // an error message, a thrown text or a file.
 //
+// WHERE THE SERVICES COME FROM (cinatra#5374). The connector's own compose file
+// (`extensions/cinatra-ai/twenty-connector/dev-services/compose.yml`) when the
+// checkout has one, else the checkout's compose file. Only an ABSENT connector
+// file falls back: one that is there but cannot be used is a named error. The
+// stack is the same from both, so whichever checkout started it, the next
+// install finds it by name and keeps its data.
+//
 // Every external effect goes through an injectable seam (`deps`), so the unit
 // suite drives all of it with fakes — no docker, no network, no database.
 
 import { spawnSync } from "node:child_process";
 import { boundFor, childResultRefused, childTimedOut, childTimeoutError, spawnBounded } from "./child-bound.mjs";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -88,6 +95,31 @@ const CONNECTOR_DIR = path.join("extensions", "cinatra-ai", "twenty-connector");
 const KEYGEN_MODULE = path.join(CONNECTOR_DIR, "src", "twenty-keygen.mjs");
 const CLIENT_MODULE = path.join(CONNECTOR_DIR, "scripts", "twenty-bootstrap", "lib", "twenty-client.mjs");
 const SEEDER_MODULE = path.join("scripts", "fixtures", "seed-twenty-content.mjs");
+/** The connector's own compose file of the four services, checkout-relative. */
+export const TWENTY_CONNECTOR_COMPOSE = path.join(CONNECTOR_DIR, "dev-services", "compose.yml");
+
+/** The variables of the connector's file that place the stack. They are set to
+ *  the values the checkout's compose file spells out, over anything the shell or
+ *  `.env.local` says, so the shared stack is the same from both files. */
+const TWENTY_CONNECTOR_ENV = Object.freeze({
+  TWENTY_CONTAINER_PREFIX: "cinatra-twenty",
+  TWENTY_DEV_HTTP_PORT: "3300",
+  TWENTY_DEV_DB_PORT: "5532",
+  TWENTY_DEV_REDIS_PORT: "6479",
+  TWENTY_DEV_DB_PASSWORD: "cinatra-twenty-dev",
+});
+
+/** What the connector's file has to resolve to with those values: the published
+ *  ports and the mounts of the stack that already runs on developers' machines. */
+const TWENTY_CONNECTOR_SHAPE = Object.freeze({
+  "twenty-db": { ports: [`${INSTANCE_LOOPBACK_ADDRESS} 5532 -> 5432/tcp`], mounts: ["cinatra-twenty-db:/var/lib/postgresql/data"] },
+  "twenty-redis": { ports: [`${INSTANCE_LOOPBACK_ADDRESS} 6479 -> 6379/tcp`], mounts: ["cinatra-twenty-redis:/data"] },
+  "twenty-server": {
+    ports: [`${INSTANCE_LOOPBACK_ADDRESS} 3300 -> 3000/tcp`],
+    mounts: ["cinatra-twenty-server:/app/packages/twenty-server/.local-storage"],
+  },
+  "twenty-worker": { ports: [], mounts: ["cinatra-twenty-server:/app/packages/twenty-server/.local-storage"] },
+});
 
 // ---------------------------------------------------------------------------
 // The persisted choice.
@@ -199,6 +231,118 @@ export function renderDevTwentyCompose(resolved) {
 }
 
 // ---------------------------------------------------------------------------
+// The connector's compose file.
+// ---------------------------------------------------------------------------
+
+/** The connector's compose file of a checkout, or null when there is none.
+ *  `lstat`, so a dangling link or a folder in its place counts as present. */
+function connectorComposeFile(targetDir) {
+  const file = path.join(targetDir, TWENTY_CONNECTOR_COMPOSE);
+  return lstatSync(file, { throwIfNoEntry: false }) ? file : null;
+}
+
+/** One published port in one spelling, short or long, TCP named or left out. */
+function portMapping(port) {
+  let ip;
+  let published;
+  let target;
+  let protocol;
+  if (port && typeof port === "object") {
+    ({ host_ip: ip, published, target, protocol } = port);
+  } else {
+    // [[HOST_IP:]PUBLISHED:]TARGET[/PROTO]; an IPv6 address stands in brackets.
+    const [address, named] = String(port).split("/");
+    const parts = address.split(":");
+    protocol = named;
+    target = parts.pop();
+    published = parts.pop();
+    ip = parts.join(":").replace(/^\[|\]$/g, "");
+  }
+  return `${ip || "every interface"} ${published || "any port"} -> ${target}/${String(protocol || "tcp").toLowerCase()}`;
+}
+
+function mountMapping(mount) {
+  return mount && typeof mount === "object" ? `${mount.source ?? mount.type}:${mount.target}` : String(mount);
+}
+
+/** The entries in one spelling, without order and without repeats, as one text. */
+function listed(entries, spell) {
+  return [...new Set((entries ?? []).map(spell))].sort().join(", ") || "none";
+}
+
+/**
+ * Why the connector's RESOLVED compose document cannot give the shared stack,
+ * or an empty list. The document is judged whole: a part the shared stack would
+ * drop (another service, network, secret or config) is a reason, never left out
+ * in silence.
+ */
+export function connectorTwentyProblems(resolved) {
+  const problems = [];
+  const services = resolved?.services ?? {};
+  for (const [svc, container] of Object.entries(DEV_TWENTY_SERVICES)) {
+    const s = services[svc];
+    if (!s) {
+      problems.push(`it does not declare the service ${svc}`);
+      continue;
+    }
+    if (s.container_name !== container) {
+      problems.push(`${svc} is named ${s.container_name ?? "by Compose"}, not ${container}`);
+    }
+    if (s.network_mode) problems.push(`${svc} sets network_mode ${s.network_mode}`);
+    const { ports, mounts } = TWENTY_CONNECTOR_SHAPE[svc];
+    const havePorts = listed(s.ports, portMapping);
+    const wantPorts = listed(ports, String);
+    if (havePorts !== wantPorts) problems.push(`${svc} publishes ${havePorts}, not ${wantPorts}`);
+    const haveMounts = listed(s.volumes, mountMapping);
+    const wantMounts = listed(mounts, String);
+    if (haveMounts !== wantMounts) problems.push(`${svc} mounts ${haveMounts}, not ${wantMounts}`);
+  }
+  for (const svc of Object.keys(services)) {
+    if (!DEV_TWENTY_SERVICES[svc]) problems.push(`it declares the unknown service ${svc}`);
+  }
+  for (const net of Object.keys(resolved?.networks ?? {})) {
+    if (net !== "default") problems.push(`it declares the unknown network ${net}`);
+  }
+  for (const key of Object.keys(resolved ?? {})) {
+    if (!["name", "services", "networks", "volumes"].includes(key) && !key.startsWith("x-")) {
+      problems.push(`it declares ${key}, which the shared stack does not carry`);
+    }
+  }
+  return problems;
+}
+
+/** An `include` or `extends` key, block or flow style, quoted or not. Compose
+ *  leaves no trace of either in its resolved document, so the text is read. */
+const OTHER_FILE_KEY_RE = /(?:^|[\s{,])(["']?)(include|extends)\1\s*:/;
+
+/** The connector's resolved compose document, checked; every reason not to use
+ *  it is thrown, so the checkout's own compose file is never used in its place. */
+async function readConnectorCompose(file, targetDir, s) {
+  const refuse = (reason) => {
+    throw new Error(
+      `Twenty CRM: the connector's compose file ${file} cannot be used: ${reason}. ` +
+        "The checkout's docker-compose.yml is not used in its place. Repair or update the twenty-connector " +
+        "checkout, or pass --no-twenty to install without the CRM.",
+    );
+  };
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    refuse(`it cannot be read (${err.code ?? err.message})`);
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const key = line.trimStart().startsWith("#") ? null : line.match(OTHER_FILE_KEY_RE);
+    if (key) refuse(`it uses \`${key[2]}\`, and the services must stand in this one file`);
+  }
+  const { config, reason } = await s.resolveConnectorConfig(file, targetDir);
+  if (!config) refuse(reason);
+  const problems = connectorTwentyProblems(config);
+  if (problems.length > 0) refuse(problems.join("; "));
+  return config;
+}
+
+// ---------------------------------------------------------------------------
 // Default seams.
 // ---------------------------------------------------------------------------
 
@@ -211,7 +355,7 @@ function devTwentyDockerBound(args, inherit) {
 
 /** One docker call. `status` is the exit status, or null when there is none
  *  to read (a timeout, a signal or a spawn error); `reason` then names why. */
-function defaultDocker(args, { inherit = false, cwd } = {}) {
+function defaultDocker(args, { inherit = false, cwd, env } = {}) {
   const timeoutMs = devTwentyDockerBound(args, inherit);
   const r = spawnBounded(
     spawnSync,
@@ -220,6 +364,7 @@ function defaultDocker(args, { inherit = false, cwd } = {}) {
     {
       encoding: "utf8",
       ...(cwd ? { cwd } : {}),
+      ...(env ? { env } : {}),
       stdio: inherit ? ["ignore", "inherit", "pipe"] : ["ignore", "pipe", "pipe"],
       maxBuffer: 16 * 1024 * 1024,
     },
@@ -242,6 +387,29 @@ async function defaultResolveComposeConfig(targetDir) {
   return composeConfigForFiles(targetDir, null, {}, { allProfiles: true });
 }
 
+/** `docker compose config` of the connector's file: `{ config }`, or the `reason`
+ *  there is none. The remaining variables (the release, the two keys) come from
+ *  the shell and the CHECKOUT's env file, as they do for the checkout's own
+ *  compose file, and never from an `.env` beside the connector's file. */
+function defaultResolveConnectorConfig(file, targetDir) {
+  const envFile = [".env.local", ".env"].map((name) => path.join(targetDir, name)).find((f) => existsSync(f)) ?? os.devNull;
+  const r = defaultDocker(["compose", "--env-file", envFile, "--profile", "*", "-f", file, "config", "--format", "json"], {
+    cwd: targetDir,
+    env: { ...process.env, ...TWENTY_CONNECTOR_ENV },
+  });
+  if (r.status !== 0) {
+    // Compose quotes the line of an env file it cannot read, and that line may
+    // hold a secret: such an answer is named, never repeated.
+    const detail = r.stderr.includes(envFile) ? `Compose could not read ${envFile}` : r.stderr.trim().slice(0, 2000);
+    return { reason: `docker compose config failed (${r.reason ?? `exit ${r.status}`})${detail ? `: ${detail}` : ""}` };
+  }
+  try {
+    return { config: JSON.parse(r.stdout) };
+  } catch {
+    return { reason: "docker compose config printed no JSON document" };
+  }
+}
+
 function defaultWriteFile(file, text, { mode = 0o600 } = {}) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(file, text, { mode });
@@ -252,6 +420,7 @@ function seams(deps = {}) {
   return {
     docker: deps.docker ?? defaultDocker,
     resolveComposeConfig: deps.resolveComposeConfig ?? defaultResolveComposeConfig,
+    resolveConnectorConfig: deps.resolveConnectorConfig ?? defaultResolveConnectorConfig,
     writeFile: deps.writeFile ?? defaultWriteFile,
     home: deps.home ?? os.homedir(),
     fetch: deps.fetch ?? ((...a) => globalThis.fetch(...a)),
@@ -321,8 +490,10 @@ async function waitForHealth(s) {
  *   - demo -> one line: the product's demo overlay starts its own CRM.
  *   - all four containers running -> reused; all present, some stopped ->
  *     `docker start` of those by name; none -> a fresh compose document and ONE
- *     `up`; one to three present -> a named refusal (throws), as is a failed
- *     `up` or `start`.
+ *     `up`, its services read from the connector's compose file, or from the
+ *     checkout's when the connector has none; one to three present -> a named
+ *     refusal (throws), as is a failed `up` or `start` and a connector file
+ *     that cannot be used.
  *   - a health timeout and any seeding failure are named WARNINGS, never failures.
  */
 export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = false, log = console.log, deps = {} } = {}) {
@@ -335,7 +506,8 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
     return { action: "skipped", reason: "demo" };
   }
   if (mode !== "dev") return { action: "skipped", reason: "not-development" };
-  if (!checkoutDeclaresTwenty(targetDir)) {
+  const connectorFile = connectorComposeFile(targetDir);
+  if (!connectorFile && !checkoutDeclaresTwenty(targetDir)) {
     log("- Twenty CRM: skipped — this checkout's compose file does not declare the Twenty stack.");
     return { action: "skipped", reason: "not-declared" };
   }
@@ -372,7 +544,9 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
         "the missing containers, then re-run. Pass --no-twenty to install without the CRM.",
     );
   } else {
-    const resolved = await s.resolveComposeConfig(targetDir);
+    const resolved = connectorFile
+      ? await readConnectorCompose(connectorFile, targetDir, s)
+      : await s.resolveComposeConfig(targetDir);
     if (!resolved) {
       throw new Error("Twenty CRM: `docker compose config` could not resolve the checkout's compose file.");
     }
@@ -386,6 +560,11 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
       );
       return { action: "skipped", reason: "not-declared", healthy: false };
     }
+    log(
+      connectorFile
+        ? `  Twenty CRM: services read from the connector (${TWENTY_CONNECTOR_COMPOSE}).`
+        : "  Twenty CRM: services read from the checkout's docker-compose.yml (the connector has no compose file).",
+    );
     const doc = renderDevTwentyCompose(resolved);
     const file = devTwentyComposePath(s.home);
     s.writeFile(file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });

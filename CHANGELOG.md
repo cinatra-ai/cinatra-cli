@@ -325,6 +325,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The shared Twenty CRM can start from the connector's own compose file.** A
+  development install built the stack from the product checkout's compose file
+  only. It now reads `dev-services/compose.yml` of the checkout's
+  `twenty-connector` when that file is there, and the checkout's compose file
+  when it is absent. The stack is the same from both: project, container names,
+  loopback ports, volumes and logins, so an existing stack is reused and keeps
+  its data. The connector's file binds each image to a digest. A connector file
+  that is there but cannot be used stops the command with the reason; the
+  checkout's file is then not used in its place. One line names the file that
+  was used.
+
 - **A new extension calls Cinatra's shared extension check and carries no copy of
   it.** `cinatra create-extension` used to write its own check script,
   `extension-kind-gate.mjs`, into every new repository, where it went out of date.
