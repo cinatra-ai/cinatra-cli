@@ -688,7 +688,8 @@ export function validateSkillContent(content) {
 // phrases are stable, template-origin strings — not arbitrary heuristics — so the
 // guard does not flag legitimately authored content that happens to say "edit".
 const PLACEHOLDER_SENTINELS = [
-  // Default placeholder descriptions emitted by the three SKILL.md templates.
+  // Default placeholder descriptions of the SKILL.md templates, current (the
+  // skill template) and earlier.
   "System prompt for the",
   "Classifies an attached resource as a",
   // Body guidance lines the templates ship for the author to overwrite.
