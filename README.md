@@ -842,6 +842,14 @@ package pins `@cinatra-ai/sdk-extensions` as an optional peer; nothing is
 installed for you. Run `cinatra create-extension --help` for the kinds and
 options.
 
+An `agent` package carries its system prompt in `cinatra/oas.json`, in the
+`system` field of the step that calls the model; it holds no `SKILL.md`, because
+an instance installs a `SKILL.md` only from a `skill` package. An `artifact`
+package still holds the `SKILL.md` of its matcher, so an instance refuses it as
+generated: move that skill into a package of its own (`create-extension skill`),
+declare it in `cinatra.dependencies` with `"kind": "skill"` and
+`"role": "matcher"`, and name it in `cinatra.artifact.skills.matchers`.
+
 Add `--assistant` to the `agent` kind to also ship a `cinatra/config.json`
 assistant declaration — an agent-kind assistant the host adopts as a first-class
 chat assistant (its own handle, persona, skill bundle, launch, and delivery):

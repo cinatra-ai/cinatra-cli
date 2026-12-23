@@ -5,8 +5,7 @@
   "description": "{{description}}",
   "type": "module",
   "files": [
-    "cinatra",
-    "skills"
+    "cinatra"
   ],
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",

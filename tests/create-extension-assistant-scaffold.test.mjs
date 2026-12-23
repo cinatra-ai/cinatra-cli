@@ -172,7 +172,6 @@ describe("agent --assistant: assistant declaration overlay", () => {
       "cinatra/oas.json",
       "package.json",
       "renovate.json",
-      "skills/sample-assistant-agent/SKILL.md",
       "tsconfig.json",
     ]);
   });
