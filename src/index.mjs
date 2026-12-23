@@ -5178,10 +5178,40 @@ async function doctorAssertTokenMint({ origin, providers, fetchImpl }) {
   };
 }
 
-// POST a JSON-RPC tools/list with a Bearer and classify. Returns
-// { outcome: "ok"|"unreachable"|"error", status?, tools?: string[] }. Bounded
-// timeout. The Bearer + response body are NEVER logged.
+// How many pages of one tools/list the doctor follows before it gives up, so a
+// broken server cannot keep it reading for ever.
+const DOCTOR_TOOLS_LIST_MAX_PAGES = 100;
+
+// Read a WHOLE tools/list: follow `nextCursor` until a page carries none. Returns
+// { outcome: "ok"|"unreachable"|"error"|"incomplete", status?, tools?: string[],
+// reason?: string }. A list is "incomplete" when it never ends (a repeated cursor,
+// or more than the page cap) or a cursor is not text; a partial list is never
+// returned.
 async function doctorToolsList({ url, token, fetchImpl }) {
+  const tools = [];
+  const seenCursors = new Set();
+  let cursor;
+  for (let page = 1; page <= DOCTOR_TOOLS_LIST_MAX_PAGES; page += 1) {
+    const result = await doctorToolsListPage({ url, token, cursor, id: page, fetchImpl });
+    if (result.outcome !== "ok") return result;
+    tools.push(...result.tools);
+    cursor = result.nextCursor;
+    if (cursor === undefined || cursor === null) return { outcome: "ok", status: result.status, tools };
+    if (typeof cursor !== "string") {
+      return { outcome: "incomplete", reason: "tools/list returned a page cursor that is not text" };
+    }
+    if (seenCursors.has(cursor)) {
+      return { outcome: "incomplete", reason: "tools/list repeated a page cursor" };
+    }
+    seenCursors.add(cursor);
+  }
+  return { outcome: "incomplete", reason: `tools/list did not end after ${DOCTOR_TOOLS_LIST_MAX_PAGES} pages` };
+}
+
+// POST a JSON-RPC tools/list for ONE page with a Bearer and classify. Returns
+// { outcome: "ok"|"unreachable"|"error", status?, tools?: string[], nextCursor? }.
+// Bounded timeout. The Bearer + response body are NEVER logged.
+async function doctorToolsListPage({ url, token, cursor, id, fetchImpl }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DOCTOR_HTTP_TIMEOUT_MS);
   try {
@@ -5190,7 +5220,12 @@ async function doctorToolsList({ url, token, fetchImpl }) {
       response = await fetchImpl(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/list",
+          params: cursor === undefined ? {} : { cursor },
+        }),
         signal: controller.signal,
       });
     } catch {
@@ -5211,7 +5246,7 @@ async function doctorToolsList({ url, token, fetchImpl }) {
     const tools = Array.isArray(data?.result?.tools)
       ? data.result.tools.map((t) => (t && typeof t.name === "string" ? t.name : "")).filter(Boolean)
       : [];
-    return { outcome: "ok", status: response.status, tools };
+    return { outcome: "ok", status: response.status, tools, nextCursor: data?.result?.nextCursor };
   } finally {
     clearTimeout(timer);
   }
@@ -5249,6 +5284,9 @@ async function doctorAssertLocalToolsList({ origin, token, fetchImpl }) {
       `tools/list returned HTTP ${result.status}`,
       "The MCP server rejected the minted Bearer. Re-run `cinatra instance setup dev` once the app is up.",
     );
+  }
+  if (result.outcome === "incomplete") {
+    return entry("fail", result.reason, "Check the app log, then re-run `cinatra doctor`.");
   }
   if (result.tools.length > 0) {
     return entry("pass", `${result.tools.length} tool(s)`, undefined, result.tools);
@@ -5302,6 +5340,15 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, localTools,
       `public tools/list returned HTTP ${result.status}`,
       "The hosted endpoint rejected the minted Bearer (origin/audience mismatch). " +
         "Re-run `cinatra instance setup dev` so the public URL + trusted origins reconcile.",
+    );
+  }
+  if (result.outcome === "incomplete") {
+    return makeAssertion(
+      "public-reachability",
+      "Public MCP URL reachability (provider-facing tools/list)",
+      "fail",
+      `public ${result.reason}`,
+      "Confirm the public MCP URL points at THIS instance and check the app log, then re-run `cinatra doctor`.",
     );
   }
   // A public endpoint that lacks a tool the local one lists serves a stale or

@@ -410,6 +410,83 @@ describe("gatherDoctorReport — full report", () => {
     expect(planDoctorFixActions(report)).not.toContain("setup");
   });
 
+  // Both endpoints answer tools/list in pages. `pageOf(cursor)` gives one
+  // answer's `result`; every cursor that was asked for is recorded per endpoint.
+  async function reportForPagedLists(localPageOf, publicPageOf) {
+    const asked = { local: [], public: [] };
+    const answer = (side, pageOf) => (url, opts) => {
+      const cursor = JSON.parse(opts.body).params.cursor;
+      asked[side].push(cursor);
+      return jsonResponse(200, { result: pageOf(cursor) });
+    };
+    const report = await gatherDoctorReport({
+      client: createMetadataClient(baseStore()),
+      schemaName: SCHEMA,
+      env: ENV,
+      repoRoot: process.cwd(),
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
+        "POST http://localhost:3000/api/mcp": answer("local", localPageOf),
+        "POST https://node.example.ts.net/api/mcp": answer("public", publicPageOf),
+      }),
+      dockerImpl: NO_DOCKER,
+    });
+    return { report, asked };
+  }
+
+  const toolPage = (names, nextCursor) => ({ tools: names.map((name) => ({ name })), nextCursor });
+  const twoPages = (first, second) => (cursor) =>
+    cursor === undefined ? toolPage(first, "page-2") : toolPage(second);
+
+  it("a public list split over two pages holds every local name", async () => {
+    const { report, asked } = await reportForPagedLists(
+      () => toolPage(["tool_a", "tool_b"]),
+      twoPages(["tool_a"], ["tool_b"]),
+    );
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+    expect(asked.public).toEqual([undefined, "page-2"]);
+    expect(planDoctorFixActions(report)).not.toContain("setup");
+  });
+
+  it("a local tool on a later page is compared with the public list", async () => {
+    const { report } = await reportForPagedLists(
+      twoPages(["tool_a"], ["tool_b"]),
+      () => toolPage(["tool_a"]),
+    );
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+    expect(byId(report, "public-reachability").detail).toMatch(/missing 1 of the 2 tool\(s\)/);
+  });
+
+  it("a list that does not end stops at the page cap and FAILS", async () => {
+    let n = 0;
+    const endless = () => toolPage(["tool_a"], `page-${(n += 1)}`);
+    const { report, asked } = await reportForPagedLists(endless, endless);
+    for (const id of ["local-tools-list", "public-reachability"]) {
+      expect(byId(report, id).verdict).toBe("fail");
+      expect(byId(report, id).detail).toMatch(/did not end after 100 pages/);
+    }
+    expect(asked.local).toHaveLength(100);
+    expect(asked.public).toHaveLength(100);
+  });
+
+  it("a repeated page cursor FAILS at once", async () => {
+    const stuck = () => toolPage(["tool_a"], "again");
+    const { report, asked } = await reportForPagedLists(stuck, stuck);
+    for (const id of ["local-tools-list", "public-reachability"]) {
+      expect(byId(report, id).verdict).toBe("fail");
+      expect(byId(report, id).detail).toMatch(/repeated a page cursor/);
+    }
+    expect(asked.local).toEqual([undefined, "again"]);
+  });
+
+  it("a page cursor that is not text FAILS", async () => {
+    const broken = () => toolPage(["tool_a"], 7);
+    const { report } = await reportForPagedLists(broken, broken);
+    expect(byId(report, "local-tools-list").verdict).toBe("fail");
+    expect(byId(report, "public-reachability").detail).toMatch(/not text/);
+  });
+
   it("creds-only (no public URL): token-mint still runs but public is SKIP, llm-mcp-access FAIL", async () => {
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
