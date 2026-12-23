@@ -5178,25 +5178,42 @@ async function doctorAssertTokenMint({ origin, providers, fetchImpl }) {
   };
 }
 
-// How many pages of one tools/list the doctor follows before it gives up, so a
-// broken server cannot keep it reading for ever.
+// How many pages of one tools/list the doctor follows before it gives up, and how
+// long the whole list may take, so a broken or slow server cannot keep it
+// reading for ever. DOCTOR_HTTP_TIMEOUT_MS bounds each single page.
 const DOCTOR_TOOLS_LIST_MAX_PAGES = 100;
+const DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS = 30000;
 
-// Read a WHOLE tools/list: follow `nextCursor` until a page carries none. Returns
-// { outcome: "ok"|"unreachable"|"error"|"incomplete", status?, tools?: string[],
-// reason?: string }. A list is "incomplete" when it never ends (a repeated cursor,
-// or more than the page cap) or a cursor is not text; a partial list is never
-// returned.
+// How much of a JSON-RPC error message is shown.
+const DOCTOR_RPC_MESSAGE_MAX_CHARS = 120;
+
+// Read a WHOLE tools/list: follow `nextCursor` until a page carries none (absent
+// or null; an empty string is a cursor like any other, as the MCP specification
+// says). Returns { outcome: "ok"|"unreachable"|"error"|"incomplete", status?,
+// page?, tools?: string[], reason?: string }. Only "ok" carries tools, each name
+// once: a partial list is never returned.
 async function doctorToolsList({ url, token, fetchImpl }) {
-  const tools = [];
+  const deadline = Date.now() + DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS;
+  const tooSlow = {
+    outcome: "unreachable",
+    reason: `tools/list did not finish within ${DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS / 1000} s`,
+  };
+  const tools = new Set();
   const seenCursors = new Set();
   let cursor;
   for (let page = 1; page <= DOCTOR_TOOLS_LIST_MAX_PAGES; page += 1) {
-    const result = await doctorToolsListPage({ url, token, cursor, id: page, fetchImpl });
-    if (result.outcome !== "ok") return result;
-    tools.push(...result.tools);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return tooSlow;
+    const timeoutMs = Math.min(DOCTOR_HTTP_TIMEOUT_MS, remaining);
+    const result = await doctorToolsListPage({ url, token, cursor, page, timeoutMs, fetchImpl });
+    // A page that was cut short by what was left of the whole bound.
+    if (result.timedOut && timeoutMs < DOCTOR_HTTP_TIMEOUT_MS) return tooSlow;
+    if (result.outcome !== "ok") return { ...result, page };
+    for (const name of result.tools) tools.add(name);
     cursor = result.nextCursor;
-    if (cursor === undefined || cursor === null) return { outcome: "ok", status: result.status, tools };
+    if (cursor === undefined || cursor === null) {
+      return { outcome: "ok", status: result.status, tools: [...tools] };
+    }
     if (typeof cursor !== "string") {
       return { outcome: "incomplete", reason: "tools/list returned a page cursor that is not text" };
     }
@@ -5208,12 +5225,30 @@ async function doctorToolsList({ url, token, fetchImpl }) {
   return { outcome: "incomplete", reason: `tools/list did not end after ${DOCTOR_TOOLS_LIST_MAX_PAGES} pages` };
 }
 
+// The code and the cut-short message of a JSON-RPC error, for a FAIL detail. The
+// minted Bearer is blanked should a server echo it.
+function doctorRpcErrorText(error, token) {
+  const code = Number.isInteger(error?.code) ? ` ${error.code}` : "";
+  const message = typeof error?.message === "string" ? error.message : "";
+  const shown = message
+    .split(token)
+    .join("[token]")
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .slice(0, DOCTOR_RPC_MESSAGE_MAX_CHARS);
+  return `JSON-RPC error${code}${shown ? `: ${shown}` : ""}`;
+}
+
 // POST a JSON-RPC tools/list for ONE page with a Bearer and classify. Returns
-// { outcome: "ok"|"unreachable"|"error", status?, tools?: string[], nextCursor? }.
-// Bounded timeout. The Bearer + response body are NEVER logged.
-async function doctorToolsListPage({ url, token, cursor, id, fetchImpl }) {
+// { outcome: "ok"|"unreachable"|"error"|"incomplete", status?, tools?: string[],
+// nextCursor?, timedOut?, reason? }. An answer is "ok" only when it holds a tool
+// list whose every entry has a name. Bounded timeout. The Bearer is NEVER logged,
+// and of a response body only a JSON-RPC error's code and cut-short message are
+// shown.
+async function doctorToolsListPage({ url, token, cursor, page, timeoutMs, fetchImpl }) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DOCTOR_HTTP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const unreachable = () => ({ outcome: "unreachable", timedOut: controller.signal.aborted });
+  const incomplete = (what) => ({ outcome: "incomplete", reason: `tools/list page ${page} ${what}` });
   try {
     let response;
     try {
@@ -5222,14 +5257,14 @@ async function doctorToolsListPage({ url, token, cursor, id, fetchImpl }) {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: "2.0",
-          id,
+          id: page,
           method: "tools/list",
           params: cursor === undefined ? {} : { cursor },
         }),
         signal: controller.signal,
       });
     } catch {
-      return { outcome: "unreachable" };
+      return unreachable();
     }
     if (!response.ok) {
       return { outcome: "error", status: response.status };
@@ -5239,14 +5274,21 @@ async function doctorToolsListPage({ url, token, cursor, id, fetchImpl }) {
       data = await response.json();
     } catch (err) {
       if (err && (err.name === "AbortError" || controller.signal.aborted)) {
-        return { outcome: "unreachable" };
+        return unreachable();
       }
-      return { outcome: "error", status: response.status };
+      return incomplete("answered without a tool list (the answer is not JSON)");
     }
-    const tools = Array.isArray(data?.result?.tools)
-      ? data.result.tools.map((t) => (t && typeof t.name === "string" ? t.name : "")).filter(Boolean)
-      : [];
-    return { outcome: "ok", status: response.status, tools, nextCursor: data?.result?.nextCursor };
+    if (data?.error !== undefined && data.error !== null) {
+      return incomplete(`answered without a tool list (${doctorRpcErrorText(data.error, token)})`);
+    }
+    if (!Array.isArray(data?.result?.tools)) {
+      return incomplete("answered without a tool list");
+    }
+    const tools = data.result.tools.map((t) => t?.name);
+    if (!tools.every((name) => typeof name === "string" && name !== "")) {
+      return incomplete("holds a tool entry without a name");
+    }
+    return { outcome: "ok", status: response.status, tools, nextCursor: data.result.nextCursor };
   } finally {
     clearTimeout(timer);
   }
@@ -5274,14 +5316,16 @@ async function doctorAssertLocalToolsList({ origin, token, fetchImpl }) {
   if (result.outcome === "unreachable") {
     return entry(
       "skip",
-      `local /api/mcp at ${origin} unreachable or timed out`,
+      result.reason
+        ? `local /api/mcp at ${origin}: ${result.reason}`
+        : `local /api/mcp at ${origin} unreachable or timed out`,
       "Start the app (`pnpm dev`), then re-run `cinatra doctor`.",
     );
   }
   if (result.outcome === "error") {
     return entry(
       "fail",
-      `tools/list returned HTTP ${result.status}`,
+      `tools/list returned HTTP ${result.status}` + (result.page > 1 ? ` on page ${result.page}` : ""),
       "The MCP server rejected the minted Bearer. Re-run `cinatra instance setup dev` once the app is up.",
     );
   }
@@ -5328,7 +5372,9 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, localTools,
       "public-reachability",
       "Public MCP URL reachability (provider-facing tools/list)",
       "skip",
-      "the configured public MCP URL is unreachable or timed out (DNS/cert may still be propagating)",
+      result.reason
+        ? `public ${result.reason}`
+        : "the configured public MCP URL is unreachable or timed out (DNS/cert may still be propagating)",
       "Confirm the public URL is live (`cinatra instance tunnel status`), then re-run `cinatra doctor`.",
     );
   }
@@ -5337,7 +5383,7 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, localTools,
       "public-reachability",
       "Public MCP URL reachability (provider-facing tools/list)",
       "fail",
-      `public tools/list returned HTTP ${result.status}`,
+      `public tools/list returned HTTP ${result.status}` + (result.page > 1 ? ` on page ${result.page}` : ""),
       "The hosted endpoint rejected the minted Bearer (origin/audience mismatch). " +
         "Re-run `cinatra instance setup dev` so the public URL + trusted origins reconcile.",
     );

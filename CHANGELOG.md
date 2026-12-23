@@ -425,8 +425,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   a healthy instance could be reported as failing. `local-tools-list` now passes
   when the authenticated list holds at least one tool, and `public-reachability`
   passes when the public list holds every tool of the local list (with no local
-  list, at least one tool). Both lists are now read to their last page, and a
-  list that never ends is a failure. `--fix` therefore no longer runs `setup dev`
+  list, at least one tool). Both lists are now read to their last page. A list
+  that never ends, and a page that is answered without a tool list or holds an
+  entry without a name, is a failure; one list may take 30 seconds in all, after
+  which its check is skipped. `--fix` therefore no longer runs `setup dev`
   because a particular write tool is absent. The doctor no longer proves that any
   one write tool exists.
 

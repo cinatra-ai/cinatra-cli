@@ -18,7 +18,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import {
   gatherDoctorReport,
@@ -485,6 +485,128 @@ describe("gatherDoctorReport — full report", () => {
     const { report } = await reportForPagedLists(broken, broken);
     expect(byId(report, "local-tools-list").verdict).toBe("fail");
     expect(byId(report, "public-reachability").detail).toMatch(/not text/);
+  });
+
+  // Like reportForPagedLists, but `answerFor(cursor, options)` gives one side's
+  // whole response (or throws), so a later page can go wrong.
+  const BEARER = "minted-bearer-value";
+  function gatherWithAnswers(localAnswer, publicAnswer) {
+    const route = (answer) => (url, opts) => answer(JSON.parse(opts.body).params.cursor, opts);
+    return gatherDoctorReport({
+      client: createMetadataClient(baseStore()),
+      schemaName: SCHEMA,
+      env: ENV,
+      repoRoot: process.cwd(),
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: BEARER }),
+        "POST http://localhost:3000/api/mcp": route(localAnswer),
+        "POST https://node.example.ts.net/api/mcp": route(publicAnswer),
+      }),
+      dockerImpl: NO_DOCKER,
+    });
+  }
+  const listAnswer = (names, nextCursor) => jsonResponse(200, { result: toolPage(names, nextCursor) });
+  const whole = (names) => () => listAnswer(names);
+  // Page 1 lists tool_a and names a next page; `second` answers that page.
+  const brokenSecondPage = (second) => (cursor, opts) =>
+    cursor === undefined ? listAnswer(["tool_a"], "page-2") : second(opts);
+  const rpcError = (message) => () =>
+    jsonResponse(200, { jsonrpc: "2.0", id: 2, error: { code: -32602, message } });
+  const notJson = () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      throw new SyntaxError("Unexpected token <");
+    },
+  });
+
+  it.each([
+    ["a JSON-RPC error", rpcError("Invalid cursor"), /page 2 answered without a tool list \(JSON-RPC error -32602: Invalid cursor\)/],
+    ["a result without a tool list", () => jsonResponse(200, { result: {} }), /page 2 answered without a tool list$/],
+    ["a null body", () => jsonResponse(200, null), /page 2 answered without a tool list$/],
+    ["a body that is not JSON", notJson, /page 2 answered without a tool list \(the answer is not JSON\)/],
+    ["an HTTP error", () => jsonResponse(500, {}), /returned HTTP 500 on page 2/],
+    ["an entry without a name", () => jsonResponse(200, { result: { tools: [{ name: "tool_b" }, {}] } }), /page 2 holds a tool entry without a name/],
+    ["an entry with an empty name", () => listAnswer([""]), /page 2 holds a tool entry without a name/],
+  ])("a later page that answers with %s FAILS, locally and publicly", async (_what, second, detail) => {
+    const local = await gatherWithAnswers(brokenSecondPage(second), whole(["tool_a"]));
+    expect(byId(local, "local-tools-list").verdict).toBe("fail");
+    expect(byId(local, "local-tools-list").detail).toMatch(detail);
+
+    const pub = await gatherWithAnswers(whole(["tool_a", "tool_b"]), brokenSecondPage(second));
+    expect(byId(pub, "public-reachability").verdict).toBe("fail");
+    expect(byId(pub, "public-reachability").detail).toMatch(detail);
+  });
+
+  it("a later page that cannot be reached SKIPS, as the first page does", async () => {
+    const down = () => {
+      throw new Error("ETIMEDOUT");
+    };
+    const report = await gatherWithAnswers(brokenSecondPage(down), brokenSecondPage(down));
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("skip");
+  });
+
+  it("a first page that is a JSON-RPC error FAILS with its code", async () => {
+    const report = await gatherWithAnswers(rpcError("Invalid request"), whole(["tool_a"]));
+    expect(byId(report, "local-tools-list").detail).toMatch(/page 1 .*JSON-RPC error -32602: Invalid request/);
+  });
+
+  it("a JSON-RPC error message is cut short and never shows the Bearer", async () => {
+    const report = await gatherWithAnswers(
+      rpcError(`bad bearer ${BEARER}\n${"x".repeat(500)}`),
+      whole(["tool_a"]),
+    );
+    const detail = byId(report, "local-tools-list").detail;
+    expect(detail).toContain("bad bearer [token] ");
+    expect(detail).not.toContain(BEARER);
+    expect(detail).not.toContain("\n");
+    expect(detail.length).toBeLessThan(220);
+  });
+
+  it("a name that two pages list counts once", async () => {
+    const twice = (cursor) => (cursor === undefined ? listAnswer(["tool_a"], "p2") : listAnswer(["tool_a", "tool_b"]));
+    const report = await gatherWithAnswers(twice, whole(["tool_a", "tool_b"]));
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+  });
+
+  it("an empty-string marker names another page and a null marker ends the list", async () => {
+    const asked = [];
+    const emptyMarker = (cursor) => {
+      asked.push(cursor);
+      return cursor === undefined ? listAnswer(["tool_a"], "") : listAnswer(["tool_b"], null);
+    };
+    const report = await gatherWithAnswers(emptyMarker, whole(["tool_a", "tool_b"]));
+    expect(asked).toEqual([undefined, ""]);
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("a list that keeps paging past 30 s stops there and SKIPS", async () => {
+    vi.useFakeTimers();
+    try {
+      let pages = 0;
+      // Every page arrives after 4 s, within its own bound, and names a next one.
+      const slow = (_cursor, opts) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve(listAnswer(["tool_a"], `page-${(pages += 1)}`)), 4000);
+          opts.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+      const run = gatherWithAnswers(slow, slow);
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      const report = await run;
+      for (const id of ["local-tools-list", "public-reachability"]) {
+        expect(byId(report, id).verdict).toBe("skip");
+        expect(byId(report, id).detail).toMatch(/did not finish within 30 s/);
+      }
+      // Seven whole pages per list; the eighth is cut at the bound.
+      expect(pages).toBe(14);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("creds-only (no public URL): token-mint still runs but public is SKIP, llm-mcp-access FAIL", async () => {
