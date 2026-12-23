@@ -419,6 +419,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A new agent extension no longer carries a `SKILL.md`.** `cinatra
+  create-extension agent` put the agent's prompt into a skill file, and an
+  instance refuses a skill file in a package that is not a skill. The prompt is
+  now in the flow, in the `system` field of the model step of
+  `cinatra/oas.json`. The artifact kind is unchanged: its matcher's skill file
+  still has to move into a skill package before an instance installs it.
+
 - **`cinatra doctor` no longer requires a tool by name.** Its two tool-list
   checks passed only when the instance listed one of two blog tools. Which tools
   an instance lists depends on what is installed and changes between releases, so

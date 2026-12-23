@@ -10,7 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { EXTENSION_KINDS, KIND_SCOPE_POLICY } from "../src/authoring/kinds.mjs";
 import { scaffold } from "../src/authoring/scaffold.mjs";
-import { fetchSharedCheck, readCaller, runSharedCheck } from "./helpers/shared-check.mjs";
+import {
+  fetchPackagingVerdict, fetchSharedCheck, nonSkillPackageViolations, readCaller, runSharedCheck,
+} from "./helpers/shared-check.mjs";
 
 const CALLER = ".github/workflows/extension-conformance-gate.yml";
 const OLD_COPY = "extension-kind-gate";
@@ -97,3 +99,23 @@ it("the shared check refuses a new repository that breaks a rule", () => {
   expect(status, output).toBe(1);
   expect(output).toContain("manifest.artifact-sdk-abi-range-present");
 }, 60_000);
+
+// An instance refuses a package that is not a skill and carries a SKILL.md
+// (cinatra#5580). The artifact template still carries its matcher's skill.
+describe.each([["agent"], ["agent --assistant"]])("core's packaging verdict: %s", (label) => {
+  it("accepts the new repository, whose prompt is in the flow", async () => {
+    expect(checkDir, problem).toBeDefined();
+    const core = await fetchPackagingVerdict(checkDir);
+    const dir = repos.get(label);
+    const { name: packageName, cinatra } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const files = listFiles(dir);
+    const violations = (paths) => nonSkillPackageViolations(core, { packageName, kind: cinatra.kind, files: paths });
+    expect(violations(files)).toEqual([]);
+    // The verdict was really asked: one SKILL.md more and it refuses.
+    expect(violations([...files, "skills/extra/SKILL.md"]).map((v) => v.code)).toEqual(["skill-md-in-non-skill-package"]);
+
+    const oas = readFileSync(join(dir, "cinatra/oas.json"), "utf8");
+    expect(oas).not.toContain("SKILL.md");
+    expect(JSON.parse(oas).$referenced_components.run.data.system).toContain("## Step-by-step recipe");
+  }, 60_000);
+});
