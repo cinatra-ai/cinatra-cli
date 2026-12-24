@@ -5,14 +5,13 @@
   "description": "{{description}}",
   "type": "module",
   "files": [
-    "src",
+    "register.mjs",
     "cinatra"
   ],
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./register.mjs",
   "exports": {
-    ".": "./src/index.ts",
-    "./register": "./src/register.ts"
+    ".": "./register.mjs",
+    "./register": "./register.mjs"
   },
   "peerDependencies": {
     "@cinatra-ai/sdk-extensions": "{{sdkPin}}"

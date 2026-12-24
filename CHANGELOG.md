@@ -439,6 +439,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A package made by `cinatra create-extension` for the `agent` and `connector`
+  kinds now has what an instance asks for at install.** The agent manifest
+  carries the fields the agent install requires (`packageType`,
+  `manifestVersion`, `riskLevel` and the others); without them the install was
+  refused. The connector's server entry is one JavaScript file, `register.mjs`;
+  an instance refuses the TypeScript entry the scaffold wrote before.
+
 - **A new agent extension no longer carries a `SKILL.md`.** `cinatra
   create-extension agent` put the agent's prompt into a skill file, and an
   instance refuses a skill file in a package that is not a skill. The prompt is

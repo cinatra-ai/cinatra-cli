@@ -19,7 +19,7 @@
 import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 
 import { describe, expect, it, beforeAll } from "vitest";
@@ -203,5 +203,38 @@ describe.each(KINDS)("create-extension scaffolds a valid %s", (kind) => {
 
   it("matches the golden generated file list", () => {
     expect(listFiles(results[kind].targetDir)).toMatchSnapshot();
+  });
+});
+
+// What an instance asks of a package before it installs it (cinatra#5580).
+describe("a new package has what an instance asks for", () => {
+  const manifest = (kind) => JSON.parse(readFileSync(join(results[kind].targetDir, "package.json"), "utf8"));
+
+  it("agent: the manifest carries the fields the agent install requires", () => {
+    // The required fields of core's `cinatraAgentPackageMetadataSchema`
+    // (packages/agents/src/verdaccio/package-contract.ts).
+    expect(manifest("agent").cinatra).toMatchObject({
+      packageType: "agent",
+      manifestVersion: 1,
+      sourceTemplateId: "sample-thing-agent-flow",
+      sourceVersionId: "sample-thing-agent-flow-1",
+      sourceVersionNumber: 1,
+      riskLevel: "low",
+      hasApprovalGates: false,
+      toolAccess: [],
+      ownerOrgId: null,
+    });
+  });
+
+  it("connector: the server entry is a packed JavaScript file that registers the provider", async () => {
+    const { targetDir, packageName } = results.connector;
+    const { exports, cinatra } = manifest("connector");
+    const entry = exports[cinatra.serverEntry];
+    expect(entry).toMatch(/^\.\/.*\.mjs$/);
+    expect(packlist(targetDir)).toContain(entry.slice(2));
+    const { register } = await import(pathToFileURL(join(targetDir, entry)).href);
+    const calls = [];
+    register({ capabilities: { registerProvider: (...args) => calls.push(args) } });
+    expect(calls).toEqual([["example-capability", { packageName, impl: { id: "sample-thing-connector" } }]]);
   });
 });

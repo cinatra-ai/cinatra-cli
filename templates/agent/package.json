@@ -10,6 +10,16 @@
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
     "kind": "agent",
-    "dependencies": []
+    "dependencies": [],
+    "packageType": "agent",
+    "manifestVersion": 1,
+    "sourceTemplateId": "{{flowId}}",
+    "sourceVersionId": "{{flowId}}-1",
+    "sourceVersionNumber": 1,
+    "type": "flow",
+    "riskLevel": "low",
+    "hasApprovalGates": false,
+    "toolAccess": [],
+    "ownerOrgId": null
   }
 }
