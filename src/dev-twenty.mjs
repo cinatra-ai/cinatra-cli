@@ -23,11 +23,13 @@
 // an error message, a thrown text or a file.
 //
 // WHERE THE SERVICES COME FROM (cinatra#5374). The connector's own compose file
-// (`extensions/cinatra-ai/twenty-connector/dev-services/compose.yml`) when the
-// checkout has one, else the checkout's compose file. Only an ABSENT connector
-// file falls back: one that is there but cannot be used is a named error. The
-// stack is the same from both, so whichever checkout started it, the next
-// install finds it by name and keeps its data.
+// (`extensions/cinatra-ai/twenty-connector/cinatra/dev/services/compose.yml`)
+// when the checkout has one, else the checkout's compose file. A connector
+// pinned before the file moved there keeps it in `dev-services/compose.yml`,
+// which is read second. Only an ABSENT connector file falls back: one that is
+// there but cannot be used is a named error. The stack is the same from all of
+// them, so whichever checkout started it, the next install finds it by name and
+// keeps its data.
 //
 // Every external effect goes through an injectable seam (`deps`), so the unit
 // suite drives all of it with fakes — no docker, no network, no database.
@@ -98,7 +100,9 @@ const KEYGEN_MODULE = path.join(CONNECTOR_DIR, "src", "twenty-keygen.mjs");
 const CLIENT_MODULE = path.join(CONNECTOR_DIR, "scripts", "twenty-bootstrap", "lib", "twenty-client.mjs");
 const SEEDER_MODULE = path.join("scripts", "fixtures", "seed-twenty-content.mjs");
 /** The connector's own compose file of the four services, checkout-relative. */
-export const TWENTY_CONNECTOR_COMPOSE = path.join(CONNECTOR_DIR, "dev-services", "compose.yml");
+export const TWENTY_CONNECTOR_COMPOSE = path.join(CONNECTOR_DIR, "cinatra", "dev", "services", "compose.yml");
+/** The same file in a connector pinned before it moved. */
+export const TWENTY_CONNECTOR_COMPOSE_FORMER = path.join(CONNECTOR_DIR, "dev-services", "compose.yml");
 
 /** The variables of the connector's file that place the stack. They are set to
  *  the values the checkout's compose file spells out, over anything the shell or
@@ -246,11 +250,15 @@ export function renderDevTwentyCompose(resolved) {
 // The connector's compose file.
 // ---------------------------------------------------------------------------
 
-/** The connector's compose file of a checkout, or null when there is none.
+/** The connector's compose file of a checkout as `{ file, relative }`, or null
+ *  when there is none. Today's folder is read first, the former one second.
  *  `lstat`, so a dangling link or a folder in its place counts as present. */
 function connectorComposeFile(targetDir) {
-  const file = path.join(targetDir, TWENTY_CONNECTOR_COMPOSE);
-  return lstatSync(file, { throwIfNoEntry: false }) ? file : null;
+  for (const relative of [TWENTY_CONNECTOR_COMPOSE, TWENTY_CONNECTOR_COMPOSE_FORMER]) {
+    const file = path.join(targetDir, relative);
+    if (lstatSync(file, { throwIfNoEntry: false })) return { file, relative };
+  }
+  return null;
 }
 
 /** One published port in one spelling, short or long, TCP named or left out. */
@@ -561,8 +569,8 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
     return { action: "skipped", reason: "demo" };
   }
   if (mode !== "dev") return { action: "skipped", reason: "not-development" };
-  const connectorFile = connectorComposeFile(targetDir);
-  if (!connectorFile && !checkoutDeclaresTwenty(targetDir)) {
+  const connector = connectorComposeFile(targetDir);
+  if (!connector && !checkoutDeclaresTwenty(targetDir)) {
     log("- Twenty CRM: skipped — this checkout's compose file does not declare the Twenty stack.");
     return { action: "skipped", reason: "not-declared" };
   }
@@ -599,8 +607,8 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
         "the missing containers, then re-run. Pass --no-twenty to install without the CRM.",
     );
   } else {
-    const resolved = connectorFile
-      ? await readConnectorCompose(connectorFile, targetDir, s)
+    const resolved = connector
+      ? await readConnectorCompose(connector.file, targetDir, s)
       : await s.resolveComposeConfig(targetDir);
     if (!resolved) {
       throw new Error("Twenty CRM: `docker compose config` could not resolve the checkout's compose file.");
@@ -616,8 +624,8 @@ export async function ensureDevTwentyCrm({ targetDir, mode = "dev", noTwenty = f
       return { action: "skipped", reason: "not-declared", healthy: false };
     }
     log(
-      connectorFile
-        ? `  Twenty CRM: services read from the connector (${TWENTY_CONNECTOR_COMPOSE}).`
+      connector
+        ? `  Twenty CRM: services read from the connector (${connector.relative}).`
         : "  Twenty CRM: services read from the checkout's docker-compose.yml (the connector has no compose file).",
     );
     const doc = renderDevTwentyCompose(resolved);
