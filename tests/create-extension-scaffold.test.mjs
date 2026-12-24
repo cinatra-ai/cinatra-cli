@@ -237,4 +237,12 @@ describe("a new package has what an instance asks for", () => {
     register({ capabilities: { registerProvider: (...args) => calls.push(args) } });
     expect(calls).toEqual([["example-capability", { packageName, impl: { id: "sample-thing-connector" } }]]);
   });
+
+  it("connector: the server entry imports for a name that starts with a digit", async () => {
+    const { targetDir, packageName } = scaffold({ kind: "connector", name: "1password", targetParent: root });
+    const { register } = await import(pathToFileURL(join(targetDir, "register.mjs")).href);
+    const calls = [];
+    register({ capabilities: { registerProvider: (...args) => calls.push(args) } });
+    expect(calls).toEqual([["example-capability", { packageName, impl: { id: "1password-connector" } }]]);
+  });
 });

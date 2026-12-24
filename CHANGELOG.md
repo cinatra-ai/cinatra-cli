@@ -445,6 +445,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `manifestVersion`, `riskLevel` and the others); without them the install was
   refused. The connector's server entry is one JavaScript file, `register.mjs`;
   an instance refuses the TypeScript entry the scaffold wrote before.
+  A name that starts with a digit, for example `1password`, now gives valid
+  JavaScript identifiers.
 
 - **A new agent extension no longer carries a `SKILL.md`.** `cinatra
   create-extension agent` put the agent's prompt into a skill file, and an
