@@ -863,6 +863,9 @@ An `agent` package carries its system prompt in `cinatra/oas.json`, in the
 `system` field of the step that calls the model; it holds no `SKILL.md`, because
 an instance installs a `SKILL.md` only from a `skill` package.
 
+A `connector` package has a plain JavaScript server entry, `register.mjs`, because
+an instance refuses a TypeScript one.
+
 Add `--assistant` to the `agent` kind to also ship a `cinatra/config.json`
 assistant declaration — an agent-kind assistant the host adopts as a first-class
 chat assistant (its own handle, persona, skill bundle, launch, and delivery):

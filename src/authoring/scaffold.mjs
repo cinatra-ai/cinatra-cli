@@ -62,21 +62,28 @@ export function titleize(base) {
     .join(" ");
 }
 
+/** A name may start with a digit, a JavaScript identifier may not: "1password" → "_1password". */
+function identifier(name) {
+  return /^[0-9]/.test(name) ? `_${name}` : name;
+}
+
 /** camelCase identifier from a kebab base, e.g. "web-research" → "webResearch". */
 export function camelCase(base) {
   const parts = base.split("-").filter(Boolean);
-  return parts
-    .map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-    .join("");
+  return identifier(
+    parts.map((w, i) => (i === 0 ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(""),
+  );
 }
 
 /** PascalCase identifier from a kebab base, e.g. "web-research" → "WebResearch". */
 export function pascalCase(base) {
-  return base
-    .split("-")
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join("");
+  return identifier(
+    base
+      .split("-")
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(""),
+  );
 }
 
 /**

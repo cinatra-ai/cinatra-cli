@@ -56,10 +56,8 @@ exports[`create-extension scaffolds a valid connector > matches the golden gener
   "cinatra/config.json",
   "cinatra/migrations/ext_cinatra-ai_sample-thing-connector__0001_create-example.mjs",
   "package.json",
+  "register.mjs",
   "renovate.json",
-  "src/index.ts",
-  "src/provider.ts",
-  "src/register.ts",
   "tsconfig.json",
 ]
 `;
