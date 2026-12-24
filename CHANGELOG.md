@@ -327,11 +327,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - **The shared Twenty CRM can start from the connector's own compose file.** A
   development install built the stack from the product checkout's compose file
-  only. It now reads `dev-services/compose.yml` of the checkout's
-  `twenty-connector` when that file is there, and the checkout's compose file
-  when it is absent. The stack is the same from both: project, container names,
-  loopback ports, volumes and logins, so an existing stack is reused and keeps
-  its data. The connector's file binds each image to a digest. A connector file
+  only. It now reads `cinatra/dev/services/compose.yml` of the checkout's
+  `twenty-connector` when that file is there (`dev-services/compose.yml` in a
+  connector pinned before the file moved), and the checkout's compose file
+  when the connector has neither. The stack is the same from all of them:
+  project, container names, loopback ports, volumes and logins, so an existing
+  stack is reused and keeps its data. The connector's file binds each image to a digest. A connector file
   that is there but cannot be used, or that holds a part the shared stack does
   not carry (`include`, `extends`, another service, a read-only or external
   volume), stops the command with the reason; the checkout's file is then not
