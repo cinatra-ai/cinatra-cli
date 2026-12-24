@@ -1193,7 +1193,9 @@ describe("T8 no credential-shaped connection string", () => {
 // T9 — where the services come from (cinatra#5374): the connector's own compose
 // file when the checkout has one, else the checkout's.
 // ---------------------------------------------------------------------------
-const CONNECTOR_COMPOSE = path.join("extensions", "cinatra-ai", "twenty-connector", "dev-services", "compose.yml");
+const CONNECTOR_COMPOSE = path.join("extensions", "cinatra-ai", "twenty-connector", "cinatra", "dev", "services", "compose.yml");
+/** Where a connector pinned before the move keeps it. */
+const FORMER_CONNECTOR_COMPOSE = path.join("extensions", "cinatra-ai", "twenty-connector", "dev-services", "compose.yml");
 const DIGEST = `sha256:${"a".repeat(64)}`;
 
 /** The connector's file as text: the container names and the ports start with a
@@ -1254,8 +1256,8 @@ function resolvedConnectorCompose() {
 }
 
 /** Give a checkout the connector's compose file. */
-function addConnectorCompose(dir, text = connectorComposeText()) {
-  const file = path.join(dir, CONNECTOR_COMPOSE);
+function addConnectorCompose(dir, text = connectorComposeText(), relative = CONNECTOR_COMPOSE) {
+  const file = path.join(dir, relative);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text);
   return file;
@@ -1342,6 +1344,32 @@ describe("T9 the source of the Twenty services", () => {
     const result = await bringUp(dir, { resolveConnectorConfig: () => ({ config: resolvedConnectorCompose() }) });
     expect(result.error).toBeNull();
     expect(result.compose).toHaveLength(1);
+  });
+
+  it("T9: a connector pinned before the move keeps the file in dev-services/, and it is read from there", async () => {
+    const dir = newCheckout();
+    const file = addConnectorCompose(dir, connectorComposeText(), FORMER_CONNECTOR_COMPOSE);
+    const resolveConnectorConfig = vi.fn(() => ({ config: resolvedConnectorCompose() }));
+    const result = await bringUp(dir, { resolveConnectorConfig });
+    expect(result.error).toBeNull();
+    expect(resolveConnectorConfig).toHaveBeenCalledWith(file, dir);
+    expect(result.core).not.toHaveBeenCalled();
+    expect(result.lines.filter((l) => l.includes("services read from"))).toEqual([
+      `  Twenty CRM: services read from the connector (${FORMER_CONNECTOR_COMPOSE}).`,
+    ]);
+  });
+
+  it("T9: with a file in both folders, the one under cinatra/dev/services is read, also when it cannot be used", async () => {
+    const dir = newCheckout();
+    addConnectorCompose(dir, connectorComposeText(), FORMER_CONNECTOR_COMPOSE);
+    const file = addConnectorCompose(dir);
+    const resolveConnectorConfig = vi.fn(() => ({ config: resolvedConnectorCompose() }));
+    const result = await bringUp(dir, { resolveConnectorConfig });
+    expect(result.error).toBeNull();
+    expect(resolveConnectorConfig.mock.calls).toEqual([[file, dir]]);
+
+    addConnectorCompose(dir, "include:\n  - other.yml\n");
+    expectRefused(await bringUp(dir, { resolveConnectorConfig }), /it uses include,/);
   });
 
   it("T9: without the connector's file the checkout's compose file is used, and the line says so", async () => {

@@ -104,9 +104,11 @@ Accepted range **1000 .. 21600000** ms (1 second .. 6 hours). Notes:
 
 A development or preview install starts one Twenty CRM that every instance on
 the machine shares (`--no-twenty` turns it off). Its services come from
-`extensions/cinatra-ai/twenty-connector/dev-services/compose.yml` when the
-checkout has that file, else from the checkout's `docker-compose.yml`. A
-connector file that is there but cannot be used stops the install.
+`extensions/cinatra-ai/twenty-connector/cinatra/dev/services/compose.yml` when
+the checkout has that file. A connector pinned before the file moved there keeps
+it in `dev-services/compose.yml`, which is read second. With neither file, the
+services come from the checkout's `docker-compose.yml`. A connector file that is
+there but cannot be used stops the install.
 
 The connector's file may declare only the four Twenty services, their three
 volumes and the default network, with the container names, loopback ports and
