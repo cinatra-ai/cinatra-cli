@@ -96,11 +96,12 @@ describe("readNeededVersions", () => {
   // The same list as the marketplace judges (its AppVersionRange answers as the
   // application does): each range here gets the same yes or no on both sides.
   const REFUSED = "the version of the needed extension \"@acme/base\" must be an exact one";
+  const V_PREFIXED_VERSION = "v1.2.3";
   // Each with a version that fits it.
   const YES = [
     ["*", "1.2.3"], ["x", "1.2.3"], ["X", "1.2.3"], ["1", "1.2.3"], ["1.x", "1.2.3"], ["1.X.X", "1.2.3"], ["1.*", "1.2.3"],
     ["1.2", "1.2.3"], ["1.2.x", "1.2.3"], ["^1.2.3", "1.4.0"], ["^1.2", "1.2.3"], ["^0", "0.4.0"], ["~1.2.0", "1.2.3"],
-    ["~>1.2", "1.2.3"], ["=1.2.3", "1.2.3"], ["= 1.2.3", "1.2.3"], [" 1.2.3", "1.2.3"], ["v1.2.3", "1.2.3"],
+    ["~>1.2", "1.2.3"], ["=1.2.3", "1.2.3"], ["= 1.2.3", "1.2.3"], [" 1.2.3", "1.2.3"], [V_PREFIXED_VERSION, "1.2.3"],
     [">=1.0.0", "2.1.0"], [">=1.2.0 <2.0.0", "1.9.9"], [">= 1.2.0 < 2.0.0", "1.2.0"], ["1.2.3 - 2.3.4", "2.3.4"],
     ["1.0.0 || ^2.0.0", "2.1.0"], ["1.0.0 || ", "3.0.0"], ["^1.0.0-rc.1", "1.0.0"], ["\u00a0", "1.2.3"], ["\ufeff^1.2.3", "1.2.3"],
   ];
