@@ -443,6 +443,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`cinatra extensions submit` accepts a needed extension that still waits for
+  approval.** The command asked the package registry itself and refused every
+  package whose needed extension was not published yet. The marketplace decides
+  now, and its refusal names each needed extension that is neither published nor
+  waiting for approval. The command sends the needed extensions as exact
+  versions, which the marketplace requires; for a range it takes the highest
+  published version that fits, or else one of your own that waits for approval.
+  Submit the needed extensions first. `--skip-dependency-check` is not needed
+  any more and is ignored.
 - **A package made by `cinatra create-extension` for the `agent` and `connector`
   kinds now has what an instance asks for at install.** The agent manifest
   carries the fields the agent install requires (`packageType`,

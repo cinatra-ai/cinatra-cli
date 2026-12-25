@@ -33,13 +33,13 @@ let workDir;
 let tarballPath;
 
 /** Build a real .tgz with npm's `package/` prefix so pacote can read it. */
-async function buildTarball(dir) {
+async function buildTarball(dir, dependencies) {
   const pkgDir = join(dir, "package");
   await mkdir(pkgDir, { recursive: true });
   await writeFile(
     join(pkgDir, "package.json"),
     JSON.stringify(
-      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill" } },
+      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill", dependencies } },
       null,
       2,
     ),
@@ -60,11 +60,11 @@ async function buildTarball(dir) {
  * exits, and both sides deadlock until the timeout. Sibling suites can use
  * `spawnSync` safely because nothing here has to serve the child while it runs.
  */
-function runSubmit(extraEnv, args = []) {
+function runSubmit(extraEnv, args = [], tarball = tarballPath) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       process.execPath,
-      [BIN, "extensions", "submit", tarballPath, "--skip-dependency-check", ...args],
+      [BIN, "extensions", "submit", tarball, ...args],
       {
         env: {
           ...process.env,
@@ -193,5 +193,102 @@ describe("`cinatra extensions submit` — real command against a real MCP peer",
     } finally {
       await peer.close();
     }
+  }, 90_000);
+});
+
+describe("`cinatra extensions submit` with a needed extension", () => {
+  const NAME = "@cinatra-ai/base-connector";
+  const LIST = "cinatra-extension-submission-list-self";
+  const GET = "cinatra-extension-get";
+  const caret = { kind: "semver-range", range: "^1.2.0" };
+  const exact = { kind: "exact", version: "1.2.0" };
+
+  const ok = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value });
+  const text = (value, isError = false) => ({ isError, content: [{ type: "text", text: value }] });
+  const own = (over) => ok({ submissions: [{ namespace: "@cinatra-ai", extension_name: "base-connector", version: "1.2.4", status: "pending", ...over }] });
+  const none = ok({ name: NAME, latest_version: null });
+
+  async function submitNeeding(versionConstraint, { packageName = NAME, token = "vendor-token", ...peerOptions } = {}) {
+    const dir = await mkdtemp(join(workDir, "needs-"));
+    const tarball = await buildTarball(dir, [{ packageName, edgeType: "runtime", requirement: "required", versionConstraint }]);
+    const peer = await startMarketplacePeer({ era: "legacyOnly", ...peerOptions });
+    try {
+      const env = { MARKETPLACE_BASE_URL: peer.baseUrl, CINATRA_REGISTRY_URL: peer.baseUrl, CINATRA_MARKETPLACE_VENDOR_TOKEN: token };
+      const res = await runSubmit(env, [], tarball);
+      const calls = peer.frames.filter((f) => f.rpcMethod === "tools/call").map((f) => JSON.parse(f.body).params);
+      return { ...res, calls, submitted: calls.find((c) => c.name === "cinatra-extension-submit-for-review")?.arguments };
+    } finally {
+      await peer.close();
+    }
+  }
+
+  it("submits one that waits for approval, without an extra option", async () => {
+    const res = await submitNeeding(caret, { answers: { [LIST]: own(), [GET]: none } });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("submission_id: sub_123");
+    expect(res.stderr).toContain(`Needed extensions: ${NAME}@1.2.4`);
+    expect(res.submitted.deps).toEqual([`${NAME}@1.2.4`]);
+    expect(res.calls.find((c) => c.name === GET).arguments).toEqual({ package_name: NAME });
+  }, 90_000);
+
+  it("submits an exact version without a lookup and shows the marketplace's refusal word for word", async () => {
+    const errorText = `This extension cannot be submitted: the needed extension "${NAME}@1.2.0" is not published and does not wait for approval.`;
+    const res = await submitNeeding(exact, { isError: true, errorText });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(errorText);
+    expect(res.submitted.deps).toEqual([`${NAME}@1.2.0`]);
+    expect(res.calls).toHaveLength(1);
+  }, 90_000);
+
+  it("names one that is neither published nor submitted, and submits nothing", async () => {
+    const res = await submitNeeding(caret, { answers: { [LIST]: ok({ submissions: [] }), [GET]: none } });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(`for the needed extension "${NAME}" no version was found that fits "^1.2.0"`);
+    expect(res.stderr).toContain("Submit the needed extensions first.");
+    expect(res.submitted).toBeUndefined();
+  }, 90_000);
+
+  it("says that the token is missing when a lookup needs it", async () => {
+    const res = await submitNeeding(caret, { token: "" });
+    expect(res.stderr).toContain("CINATRA_MARKETPLACE_VENDOR_TOKEN");
+  }, 90_000);
+
+  // Every way from the marketplace to the terminal, each with an escape sequence and a line break.
+  const FORGED = "\u001b[2K\nstatus: approved";
+  const FAILED = `The needed extension "${NAME}" could not be looked up on the marketplace. Try again, or name its exact version.\n`;
+  const NOT_FOUND = `This extension cannot be submitted: for the needed extension "${NAME}" no version was found that fits "^1.2.0"`;
+  const PRINTED = "\\u001b[2K\\u000astatus: approved";
+  it.each([
+    ["the error of the list of submissions", { answers: { [LIST]: text(FORGED, true), [GET]: none } }, FAILED],
+    ["a list that is no JSON", { answers: { [LIST]: text(FORGED), [GET]: none } }, FAILED],
+    ["a list of another form", { answers: { [LIST]: ok({ submissions: FORGED }), [GET]: none } }, FAILED],
+    ["entries of another form", { answers: { [LIST]: ok({ submissions: [null, FORGED, { [FORGED]: FORGED }] }), [GET]: none } }, NOT_FOUND],
+    ["the name in the list", { answers: { [LIST]: own({ extension_name: `base-connector${FORGED}` }), [GET]: none } }, NOT_FOUND],
+    ["the state in the list", { answers: { [LIST]: own({ status: `pending${FORGED}` }), [GET]: none } }, NOT_FOUND],
+    ["the version in the list", { answers: { [LIST]: own({ version: `1.2.4${FORGED}` }), [GET]: none } }, NOT_FOUND],
+    ["a version that ends in a line break", { answers: { [LIST]: own({ version: "1.2.4\n" }), [GET]: none } }, NOT_FOUND],
+    ["the error of the latest version", { answers: { [LIST]: own(), [GET]: text(FORGED, true) } }, FAILED],
+    ["a latest version that is no JSON", { answers: { [LIST]: own(), [GET]: text(FORGED) } }, FAILED],
+    ["the latest version", { answers: { [LIST]: ok({ submissions: [] }), [GET]: ok({ name: FORGED, latest_version: `1.2.4${FORGED}` }) } }, NOT_FOUND],
+    ["the refusal of the submission", { constraint: exact, isError: true, errorText: `Kind "skill${FORGED}".` }, `Kind "skill${PRINTED}".`],
+  ])("prints nothing forged from %s", async (_where, { constraint = caret, ...peerOptions }, sentence) => {
+    const res = await submitNeeding(constraint, peerOptions);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(sentence);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).not.toContain("\u001b");
+    expect(res.stderr).not.toMatch(/^status: approved/m);
+  }, 90_000);
+
+  it("prints nothing forged from the answer to a submission", async () => {
+    const res = await submitNeeding(exact, { toolResult: { submission_id: `a${FORGED}`, target_final_identity: `b${FORGED}`, status: `c${FORGED}` } });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toBe(`submission_id: a${PRINTED}\ntarget:        b${PRINTED}\nstatus:        c${PRINTED}\n`);
+  }, 90_000);
+
+  it("refuses a needed extension without a valid name by its place, before anything is asked", async () => {
+    const res = await submitNeeding(exact, { packageName: `${NAME}${FORGED}` });
+    expect(res.stderr).toBe("This extension cannot be submitted: needed extension number 1 in its package.json has no valid name.\n");
+    expect(res.calls).toEqual([]);
   }, 90_000);
 });
