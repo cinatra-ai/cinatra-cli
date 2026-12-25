@@ -19,7 +19,7 @@
 
 import http from "node:http";
 
-import { McpServer, WebStandardStreamableHTTPServerTransport, createMcpHandler, isLegacyRequest } from "@modelcontextprotocol/server";
+import { McpServer, WebStandardStreamableHTTPServerTransport, createMcpHandler, fromJsonSchema, isLegacyRequest } from "@modelcontextprotocol/server";
 
 /** The ability the CLI's `extensions submit` path calls, in its wire form. */
 export const SUBMIT_TOOL = "cinatra-extension-submit-for-review";
@@ -62,7 +62,12 @@ function buildPeer({ toolResult, isError = false, errorText = "vendor not approv
     },
   );
   for (const [name, answer] of Object.entries(answers)) {
-    srv.registerTool(name, { title: name, description: "test double", inputSchema: {} }, async () => ({
+    // An answer about one package is given only when that package is asked for.
+    const inputSchema = fromJsonSchema({
+      type: "object",
+      ...(answer.name ? { required: ["package_name"], properties: { package_name: { const: answer.name } } } : {}),
+    });
+    srv.registerTool(name, { title: name, description: "test double", inputSchema }, async () => ({
       content: [{ type: "text", text: JSON.stringify(answer) }],
       structuredContent: answer,
     }));
@@ -132,7 +137,8 @@ async function legacyOnlyPeerHandler(request, opts) {
  * @param {object}  [options.toolResult]          structuredContent to return
  * @param {boolean} [options.isError]             return an `isError` tool result
  * @param {string}  [options.errorText]           the sentence of that result
- * @param {object}  [options.answers]             further tools, by name, with their fixed answer
+ * @param {object}  [options.answers]             further tools, by name, with their fixed answer; one
+ *   with a `name` answers only a request for that `package_name`
  * @returns {Promise<{ baseUrl: string, frames: object[], close: () => Promise<void> }>}
  */
 export async function startMarketplacePeer(options = {}) {

@@ -59,7 +59,7 @@ export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
   let own;
   for (const [name, constraint] of neededExtensions(manifest)) {
     const wanted = constraint?.kind === "exact" ? constraint.version : constraint?.range;
-    if (semver.valid(wanted) === wanted && typeof wanted === "string") {
+    if (isExactVersion(wanted)) {
       needed.push(`${name}@${wanted}`);
       continue;
     }
@@ -87,6 +87,14 @@ export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
     needed.push(`${name}@${version}`);
   }
   return needed;
+}
+
+/** An exact version in its plain spelling; build data such as `1.2.3+build.7` belongs to it. */
+function isExactVersion(value) {
+  const parsed = semver.parse(value);
+  if (parsed === null) return false;
+  const build = parsed.build.length > 0 ? `+${parsed.build.join(".")}` : "";
+  return `${parsed.version}${build}` === value;
 }
 
 async function readOwnSubmissions(ask) {

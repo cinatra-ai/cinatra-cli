@@ -17,7 +17,7 @@ function marketplace(submissions, latest = null) {
   const asked = [];
   const ask = async (ability, args) => {
     asked.push([ability, args]);
-    if (ability === "extension_get") return { latest_version: latest };
+    if (ability === "extension_get") return { latest_version: args.package_name === "@acme/base" ? latest : null };
     return { submissions: submissions.slice(args.offset, args.offset + args.limit) };
   };
   return { ask, asked };
@@ -70,7 +70,12 @@ describe("readNeededVersions", () => {
     expect(shop.asked).toEqual([]);
   });
 
-  it.each(["~1.2.0", ">=1.0.0", "^1.2", "1.2", ""])("refuses the range %j by the name of the extension", async (range) => {
+  it.each(["1.2.3+build.7", "1.2.3-rc.1+build.7"])("sends the exact version %s in its own spelling", async (version) => {
+    expect(await read([edge("", { versionConstraint: { kind: "exact", version } })])).toEqual([`@acme/base@${version}`]);
+    expect(await read([edge(version)])).toEqual([`@acme/base@${version}`]);
+  });
+
+  it.each(["~1.2.0", ">=1.0.0", "^1.2", "1.2", "=1.2.3", " 1.2.3", ""])("refuses the range %j by the name of the extension", async (range) => {
     await expect(read([edge(range)])).rejects.toThrow('the version of the needed extension "@acme/base" must be an exact one');
   });
 });
