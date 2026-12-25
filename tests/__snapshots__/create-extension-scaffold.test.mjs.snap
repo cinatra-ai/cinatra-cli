@@ -16,7 +16,6 @@ exports[`create-extension scaffolds a valid agent > matches the golden generated
   "cinatra/oas.json",
   "package.json",
   "renovate.json",
-  "skills/sample-thing-agent/SKILL.md",
   "tsconfig.json",
 ]
 `;
@@ -36,7 +35,6 @@ exports[`create-extension scaffolds a valid artifact > matches the golden genera
   "README.md",
   "package.json",
   "renovate.json",
-  "skills/sample-thing-matcher/SKILL.md",
   "src/index.ts",
   "tsconfig.json",
 ]
@@ -58,10 +56,8 @@ exports[`create-extension scaffolds a valid connector > matches the golden gener
   "cinatra/config.json",
   "cinatra/migrations/ext_cinatra-ai_sample-thing-connector__0001_create-example.mjs",
   "package.json",
+  "register.mjs",
   "renovate.json",
-  "src/index.ts",
-  "src/provider.ts",
-  "src/register.ts",
   "tsconfig.json",
 ]
 `;

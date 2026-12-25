@@ -166,7 +166,6 @@ describe("artifact --with-ui: renderer template", () => {
       "README.md",
       "package.json",
       "renovate.json",
-      "skills/sample-thing-matcher/SKILL.md",
       "src/index.ts",
       "src/renderers/detail.tsx",
       "src/ui/index.ts",

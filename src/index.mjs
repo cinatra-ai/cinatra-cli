@@ -830,11 +830,18 @@ Commands:
                     for review. Reads the tarball's package.json to derive
                     namespace + extension name + version; computes sha256 +
                     size; base64-encodes; calls extension_submit_for_review
-                    on the marketplace. Requires MARKETPLACE_INSTANCE_TOKEN
-                    in the shell env.
+                    on the marketplace. With a marketplace token in the
+                    shell env (CINATRA_MARKETPLACE_VENDOR_TOKEN or
+                    MARKETPLACE_INSTANCE_TOKEN) it submits directly; without
+                    one, --app-url or --profile submits through that instance
+                    with its stored login. Submit the extensions it needs first:
+                    each one must be published or waiting for approval, and
+                    a person approves the needed ones first.
                     <tarball.tgz>     Path to the built .tgz.
                     --description     Optional short description recorded on
                                       the submission row.
+                    --app-url <url>   Instance to submit through (or --profile).
+                    --profile <name>  Named saved login profile.
 
   extensions reconcile
                     Plan (default; dry-run) or apply the NON-REQUIRED extension
@@ -927,13 +934,14 @@ Commands:
   doctor            READ-ONLY content-editor write-path self-check (the "done"
                     gate). Asserts PASS/FAIL/SKIP, per assertion: LLM MCP access
                     (creds AND public URL, one AND), a token-mint smoke, local +
-                    public /api/mcp tools/list (incl. a CMS-write tool), WordPress
-                    + Drupal container/plugin readiness, and dev-app clone
-                    presence. Mutates nothing; never prints a token/secret. A
-                    check that cannot prove itself because a dependency is down
-                    (app, CMS container, public URL) is SKIPPED, never passed —
-                    re-run after \`pnpm dev\` is up. This is the authoritative
-                    post-boot gate. It also runs (non-fatal) at the tail of the
+                    public /api/mcp tools/list (at least one tool, and every
+                    local tool on the public list), WordPress + Drupal
+                    container/plugin readiness, and dev-app clone presence.
+                    Mutates nothing; never prints a token/secret. A check that
+                    cannot prove itself because a dependency is down (app, CMS
+                    container, public URL) is SKIPPED, never passed — re-run
+                    after \`pnpm dev\` is up. This is the authoritative post-boot
+                    gate. It also runs (non-fatal) at the tail of the
                     in-repo provisioning phase (\`cinatra install --mode dev\`).
                     --strict          Exit non-zero on any SKIP (default: only FAIL).
                     --fix             Opt-in: before reporting, run SAFE idempotent
@@ -4869,9 +4877,11 @@ async function gatherStatus(client, schemaName) {
 //
 // A READ-ONLY, idempotent self-check that proves the full LLM→CMS write path the
 // other four steps provision piecemeal: token mint → public URL → provider
-// reaches /api/mcp → CMS write. It mutates NOTHING (no rotate, no DDL, no
-// credential writes) and never prints a token/secret/Bearer/app-password — only
-// statuses, booleans, and HTTP status codes.
+// reaches /api/mcp → CMS write. The tools/list links require no tool by name:
+// which tools an instance lists depends on what is installed. It mutates NOTHING
+// (no rotate, no DDL, no credential writes) and never prints a
+// token/secret/Bearer/app-password — only statuses, booleans, and HTTP status
+// codes.
 //
 // Each assertion yields { id, label, verdict, detail, remediation }:
 //   - "pass"  the chain link is PROVEN true.
@@ -4892,12 +4902,6 @@ async function gatherStatus(client, schemaName) {
 // Bounded timeout for every doctor HTTP probe. A reachable-but-stalled endpoint
 // must never hang setup or the standalone command.
 const DOCTOR_HTTP_TIMEOUT_MS = 5000;
-
-// The content-editor CMS-write MCP tools the doctor requires in tools/list. An
-// EXACT allowlist (not a `blog_post_publish_` prefix, which would false-pass on
-// `blog_post_publish_linkedin_*` — codex must-fix). Presence of ANY one of these
-// proves the CMS-write surface is exposed on the MCP server.
-const DOCTOR_CMS_WRITE_TOOLS = ["blog_post_publish_wordpress_start", "blog_post_update"];
 
 // Local CMS endpoints + the container names `src/lib/dev-auto-setup.ts` expects
 // (default compose naming `<project>-<service>-<N>`; the boot auto-setup path
@@ -5182,23 +5186,93 @@ async function doctorAssertTokenMint({ origin, providers, fetchImpl }) {
   };
 }
 
-// POST a JSON-RPC tools/list with a Bearer and classify. Returns
-// { outcome: "ok"|"unreachable"|"error", status?, tools?: string[] }. Bounded
-// timeout. The Bearer + response body are NEVER logged.
+// How many pages of one tools/list the doctor follows before it gives up, and how
+// long the whole list may take, so a broken or slow server cannot keep it
+// reading for ever. DOCTOR_HTTP_TIMEOUT_MS bounds each single page.
+const DOCTOR_TOOLS_LIST_MAX_PAGES = 100;
+const DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS = 30000;
+
+// How much of a JSON-RPC error message is shown.
+const DOCTOR_RPC_MESSAGE_MAX_CHARS = 120;
+
+// Read a WHOLE tools/list: follow `nextCursor` until a page carries none (absent
+// or null; an empty string is a cursor like any other, as the MCP specification
+// says). Returns { outcome: "ok"|"unreachable"|"error"|"incomplete", status?,
+// page?, tools?: string[], reason?: string }. Only "ok" carries tools, each name
+// once: a partial list is never returned.
 async function doctorToolsList({ url, token, fetchImpl }) {
+  const deadline = Date.now() + DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS;
+  const tooSlow = {
+    outcome: "unreachable",
+    reason: `tools/list did not finish within ${DOCTOR_TOOLS_LIST_TOTAL_TIMEOUT_MS / 1000} s`,
+  };
+  const tools = new Set();
+  const seenCursors = new Set();
+  let cursor;
+  for (let page = 1; page <= DOCTOR_TOOLS_LIST_MAX_PAGES; page += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return tooSlow;
+    const timeoutMs = Math.min(DOCTOR_HTTP_TIMEOUT_MS, remaining);
+    const result = await doctorToolsListPage({ url, token, cursor, page, timeoutMs, fetchImpl });
+    // A page that was cut short by what was left of the whole bound.
+    if (result.timedOut && timeoutMs < DOCTOR_HTTP_TIMEOUT_MS) return tooSlow;
+    if (result.outcome !== "ok") return { ...result, page };
+    for (const name of result.tools) tools.add(name);
+    cursor = result.nextCursor;
+    if (cursor === undefined || cursor === null) {
+      return { outcome: "ok", status: result.status, tools: [...tools] };
+    }
+    if (typeof cursor !== "string") {
+      return { outcome: "incomplete", reason: "tools/list returned a page cursor that is not text" };
+    }
+    if (seenCursors.has(cursor)) {
+      return { outcome: "incomplete", reason: "tools/list repeated a page cursor" };
+    }
+    seenCursors.add(cursor);
+  }
+  return { outcome: "incomplete", reason: `tools/list did not end after ${DOCTOR_TOOLS_LIST_MAX_PAGES} pages` };
+}
+
+// The code and the cut-short message of a JSON-RPC error, for a FAIL detail. The
+// minted Bearer is blanked should a server echo it.
+function doctorRpcErrorText(error, token) {
+  const code = Number.isInteger(error?.code) ? ` ${error.code}` : "";
+  const message = typeof error?.message === "string" ? error.message : "";
+  const shown = message
+    .split(token)
+    .join("[token]")
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .slice(0, DOCTOR_RPC_MESSAGE_MAX_CHARS);
+  return `JSON-RPC error${code}${shown ? `: ${shown}` : ""}`;
+}
+
+// POST a JSON-RPC tools/list for ONE page with a Bearer and classify. Returns
+// { outcome: "ok"|"unreachable"|"error"|"incomplete", status?, tools?: string[],
+// nextCursor?, timedOut?, reason? }. An answer is "ok" only when it holds a tool
+// list whose every entry has a name. Bounded timeout. The Bearer is NEVER logged,
+// and of a response body only a JSON-RPC error's code and cut-short message are
+// shown.
+async function doctorToolsListPage({ url, token, cursor, page, timeoutMs, fetchImpl }) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DOCTOR_HTTP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const unreachable = () => ({ outcome: "unreachable", timedOut: controller.signal.aborted });
+  const incomplete = (what) => ({ outcome: "incomplete", reason: `tools/list page ${page} ${what}` });
   try {
     let response;
     try {
       response = await fetchImpl(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: page,
+          method: "tools/list",
+          params: cursor === undefined ? {} : { cursor },
+        }),
         signal: controller.signal,
       });
     } catch {
-      return { outcome: "unreachable" };
+      return unreachable();
     }
     if (!response.ok) {
       return { outcome: "error", status: response.status };
@@ -5208,26 +5282,39 @@ async function doctorToolsList({ url, token, fetchImpl }) {
       data = await response.json();
     } catch (err) {
       if (err && (err.name === "AbortError" || controller.signal.aborted)) {
-        return { outcome: "unreachable" };
+        return unreachable();
       }
-      return { outcome: "error", status: response.status };
+      return incomplete("answered without a tool list (the answer is not JSON)");
     }
-    const tools = Array.isArray(data?.result?.tools)
-      ? data.result.tools.map((t) => (t && typeof t.name === "string" ? t.name : "")).filter(Boolean)
-      : [];
-    return { outcome: "ok", status: response.status, tools };
+    if (data?.error !== undefined && data.error !== null) {
+      return incomplete(`answered without a tool list (${doctorRpcErrorText(data.error, token)})`);
+    }
+    if (!Array.isArray(data?.result?.tools)) {
+      return incomplete("answered without a tool list");
+    }
+    const tools = data.result.tools.map((t) => t?.name);
+    if (!tools.every((name) => typeof name === "string" && name !== "")) {
+      return incomplete("holds a tool entry without a name");
+    }
+    return { outcome: "ok", status: response.status, tools, nextCursor: data.result.nextCursor };
   } finally {
     clearTimeout(timer);
   }
 }
 
-// Assertion 4 — LOCAL /api/mcp tools/list incl. a CMS-write tool. SKIP when no
-// token (depends on 3) or the endpoint is unreachable.
+// Assertion 4 — LOCAL /api/mcp tools/list. SKIP when no token (depends on 3) or
+// the endpoint is unreachable. PASS requires at least one tool. No tool is
+// required by name: which tools an instance lists depends on what is installed
+// and changes between releases. Returns { assertion, tools }; `tools` is the
+// listed names (assertion 5 compares against them), or null when there is no
+// list.
 async function doctorAssertLocalToolsList({ origin, token, fetchImpl }) {
+  const entry = (verdict, detail, remediation, tools = null) => ({
+    assertion: makeAssertion("local-tools-list", "Local /api/mcp tools/list", verdict, detail, remediation),
+    tools,
+  });
   if (!token) {
-    return makeAssertion(
-      "local-tools-list",
-      "Local /api/mcp tools/list (incl. CMS-write tool)",
+    return entry(
       "skip",
       "no minted token (token-mint did not succeed)",
       "Start the app (`pnpm dev`), then re-run `cinatra doctor`.",
@@ -5235,49 +5322,40 @@ async function doctorAssertLocalToolsList({ origin, token, fetchImpl }) {
   }
   const result = await doctorToolsList({ url: `${origin}/api/mcp`, token, fetchImpl });
   if (result.outcome === "unreachable") {
-    return makeAssertion(
-      "local-tools-list",
-      "Local /api/mcp tools/list (incl. CMS-write tool)",
+    return entry(
       "skip",
-      `local /api/mcp at ${origin} unreachable or timed out`,
+      result.reason
+        ? `local /api/mcp at ${origin}: ${result.reason}`
+        : `local /api/mcp at ${origin} unreachable or timed out`,
       "Start the app (`pnpm dev`), then re-run `cinatra doctor`.",
     );
   }
   if (result.outcome === "error") {
-    return makeAssertion(
-      "local-tools-list",
-      "Local /api/mcp tools/list (incl. CMS-write tool)",
+    return entry(
       "fail",
-      `tools/list returned HTTP ${result.status}`,
+      `tools/list returned HTTP ${result.status}` + (result.page > 1 ? ` on page ${result.page}` : ""),
       "The MCP server rejected the minted Bearer. Re-run `cinatra instance setup dev` once the app is up.",
     );
   }
-  const hasTools = result.tools.length > 0;
-  const cmsWriteTool = result.tools.find((name) => DOCTOR_CMS_WRITE_TOOLS.includes(name));
-  if (hasTools && cmsWriteTool) {
-    return makeAssertion(
-      "local-tools-list",
-      "Local /api/mcp tools/list (incl. CMS-write tool)",
-      "pass",
-      `${result.tools.length} tool(s); CMS-write tool present (${cmsWriteTool})`,
-    );
+  if (result.outcome === "incomplete") {
+    return entry("fail", result.reason, "Check the app log, then re-run `cinatra doctor`.");
   }
-  return makeAssertion(
-    "local-tools-list",
-    "Local /api/mcp tools/list (incl. CMS-write tool)",
+  if (result.tools.length > 0) {
+    return entry("pass", `${result.tools.length} tool(s)`, undefined, result.tools);
+  }
+  return entry(
     "fail",
-    hasTools
-      ? `${result.tools.length} tool(s) but no CMS-write tool (expected one of: ${DOCTOR_CMS_WRITE_TOOLS.join(", ")})`
-      : "tools/list returned 0 tools",
-    "Verify the content-publishing extension is installed/active and the MCP scope is correct.",
+    "tools/list returned 0 tools",
+    "The server answered with no tools. Check the app log and the MCP scope, then re-run `cinatra doctor`.",
   );
 }
 
 // Assertion 5 — PUBLIC reachability (codex must-fix: a real e2e proof, not just
 // local). POST the CONFIGURED public MCP URL with the minted Bearer. SKIP when no
 // public URL (covered by the 1+2 FAIL) or no token, or when the hosted endpoint
-// is unreachable. PASS requires the public endpoint to actually answer tools/list.
-async function doctorAssertPublicReachability({ publicMcpUrl, token, fetchImpl }) {
+// is unreachable. PASS requires the public endpoint to answer tools/list with at
+// least one tool and, when there is a local list, with every name on it.
+async function doctorAssertPublicReachability({ publicMcpUrl, token, localTools, fetchImpl }) {
   if (!publicMcpUrl) {
     return makeAssertion(
       "public-reachability",
@@ -5302,7 +5380,9 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, fetchImpl }
       "public-reachability",
       "Public MCP URL reachability (provider-facing tools/list)",
       "skip",
-      "the configured public MCP URL is unreachable or timed out (DNS/cert may still be propagating)",
+      result.reason
+        ? `public ${result.reason}`
+        : "the configured public MCP URL is unreachable or timed out (DNS/cert may still be propagating)",
       "Confirm the public URL is live (`cinatra instance tunnel status`), then re-run `cinatra doctor`.",
     );
   }
@@ -5311,21 +5391,31 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, fetchImpl }
       "public-reachability",
       "Public MCP URL reachability (provider-facing tools/list)",
       "fail",
-      `public tools/list returned HTTP ${result.status}`,
+      `public tools/list returned HTTP ${result.status}` + (result.page > 1 ? ` on page ${result.page}` : ""),
       "The hosted endpoint rejected the minted Bearer (origin/audience mismatch). " +
         "Re-run `cinatra instance setup dev` so the public URL + trusted origins reconcile.",
     );
   }
-  // Require the SAME exact CMS-write tool as the local check (codex must-fix: a
-  // stale/wrong public endpoint exposing only generic tools must NOT pass the
-  // provider-facing half of the content-editor gate).
-  const cmsWriteTool = result.tools.find((name) => DOCTOR_CMS_WRITE_TOOLS.includes(name));
-  if (result.tools.length > 0 && cmsWriteTool) {
+  if (result.outcome === "incomplete") {
+    return makeAssertion(
+      "public-reachability",
+      "Public MCP URL reachability (provider-facing tools/list)",
+      "fail",
+      `public ${result.reason}`,
+      "Confirm the public MCP URL points at THIS instance and check the app log, then re-run `cinatra doctor`.",
+    );
+  }
+  // A public endpoint that lacks a tool the local one lists serves a stale or
+  // wrong instance and must NOT pass. Counts only in the detail.
+  const listed = new Set(result.tools);
+  const missing = (localTools ?? []).filter((name) => !listed.has(name)).length;
+  if (result.tools.length > 0 && missing === 0) {
     return makeAssertion(
       "public-reachability",
       "Public MCP URL reachability (provider-facing tools/list)",
       "pass",
-      `public endpoint answered tools/list with ${result.tools.length} tool(s); CMS-write tool present (${cmsWriteTool})`,
+      `public endpoint answered tools/list with ${result.tools.length} tool(s)` +
+        (localTools ? "; every local tool is listed" : "; no local list to compare"),
     );
   }
   return makeAssertion(
@@ -5334,8 +5424,8 @@ async function doctorAssertPublicReachability({ publicMcpUrl, token, fetchImpl }
     "fail",
     result.tools.length === 0
       ? "public tools/list returned 0 tools"
-      : `public tools/list has ${result.tools.length} tool(s) but no CMS-write tool (expected one of: ${DOCTOR_CMS_WRITE_TOOLS.join(", ")}) — the public endpoint may be stale/wrong`,
-    "Confirm the public MCP URL points at THIS instance and the content-publishing extension is active; re-run `cinatra instance setup dev`.",
+      : `public tools/list is missing ${missing} of the ${localTools.length} tool(s) the local endpoint lists — the public endpoint may be stale/wrong`,
+    "Confirm the public MCP URL points at THIS instance; re-run `cinatra instance setup dev`.",
   );
 }
 
@@ -5882,11 +5972,17 @@ async function gatherDoctorReport({
   assertions.push(mint.assertion);
 
   // 4 — local tools/list.
-  assertions.push(await doctorAssertLocalToolsList({ origin, token: mint.token, fetchImpl }));
+  const local = await doctorAssertLocalToolsList({ origin, token: mint.token, fetchImpl });
+  assertions.push(local.assertion);
 
   // 5 — public reachability (real e2e proof).
   assertions.push(
-    await doctorAssertPublicReachability({ publicMcpUrl: access.publicMcpUrl, token: mint.token, fetchImpl }),
+    await doctorAssertPublicReachability({
+      publicMcpUrl: access.publicMcpUrl,
+      token: mint.token,
+      localTools: local.tools,
+      fetchImpl,
+    }),
   );
 
   // 6+7 — WP/Drupal container + plugin/module readiness.
@@ -17170,7 +17266,6 @@ export {
   doctorAssertWayflowReadiness,
   printDoctorReport,
   printDoctorAssertion,
-  DOCTOR_CMS_WRITE_TOOLS,
   // `instance wayflow start|stop` seams (pure / injectable): the compose
   // invocation shape, the bridge-token env-generation gate, and the compose
   // project-name resolution the doctor's label-scoped container lookup uses.

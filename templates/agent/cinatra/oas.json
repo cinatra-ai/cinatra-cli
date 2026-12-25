@@ -9,10 +9,6 @@
       "type": "flow",
       "packageName": "{{packageName}}",
       "hitlScreens": [],
-      "llm": {
-        "preferredProvider": "anthropic",
-        "preferredModel": "claude-sonnet-4-6"
-      },
       "toolboxes": []
     }
   },
@@ -82,12 +78,8 @@
       "http_method": "POST",
       "data": {
         "agent_id": "{{slug}}",
-        "system": "You are the {{displayName}} agent. Follow the SKILL.md step-by-step and return a single JSON object as specified there — nothing else.",
-        "user": "Process the following input per the SKILL.md recipe and return the result JSON.\n\nInput: {{ input }}",
-        "cinatra_llm": {
-          "preferredProvider": "anthropic",
-          "preferredModel": "claude-sonnet-4-6"
-        },
+        "system": "You are the {{displayName}} agent. Your job is to process the caller-supplied `input` and return a single structured JSON result.\n\n## Inputs\n\n- `input` (string, required): describe what the caller passes here.\n\n## Step-by-step recipe\n\n### Step 1: Validate\n\nConfirm `input` is present and well-formed. If not, return a short error envelope and stop.\n\n### Step 2: Do the work\n\nEdit this step to the actual reasoning and tool use your agent performs.\n\n### Step 3: Return the result\n\nReturn EXACTLY one JSON object (no Markdown, no surrounding prose):\n\n{\n  \"result\": \"the structured output of this agent\"\n}\n\n## Notes\n\n- Keep the agent stateless unless your design requires otherwise.\n- Document every output field and every failure mode here so the model has a single source of truth.",
+        "user": "Process the following input per the recipe and return the result JSON.\n\nInput: {{ input }}",
         "toolbox_ids": []
       },
       "inputs": [
@@ -101,7 +93,7 @@
           "riskClass": "read_only",
           "requiresApproval": false,
           "packageName": "{{packageName}}",
-          "description": "Single ApiNode to /api/llm-bridge. The bridge auto-discovers SKILL.md by agent_id and runs the prompt. Replace this stub with the real node graph for your agent."
+          "description": "Single ApiNode to /api/llm-bridge. The agent's system prompt is data.system of this node: edit its recipe to your agent's real instructions. Replace this stub with the real node graph for your agent. The step names no model, so it runs on the default of the instance; add data.cinatra_llm only when it needs a certain model or capability. A step that calls tools names them in data.toolbox_ids (for example cinatra-mcp or web_search)."
         }
       }
     },

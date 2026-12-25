@@ -6,7 +6,8 @@
 //     creds-only must FAIL (the documented false-PASS trap).
 //   - an unreachable token endpoint / local /api/mcp / public URL / CMS is
 //     SKIPPED-with-warning, NEVER passed.
-//   - per-assertion verdicts (pass / fail / skip), incl. CMS-write tool presence.
+//   - per-assertion verdicts (pass / fail / skip); no tool is required by name,
+//     and the public list must hold every local tool.
 //   - dev-app clone presence.
 //   - SECRET BOUNDARY: no token/secret ever appears in an assertion object.
 //
@@ -17,7 +18,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 import {
   gatherDoctorReport,
@@ -28,7 +29,6 @@ import {
   doctorAssertLlmMcpAccess,
   doctorAssertDevAppsPresence,
   effectiveComposeProjectName,
-  DOCTOR_CMS_WRITE_TOOLS,
   LLM_MCP_SETTINGS_KEY,
   MCP_SETTINGS_KEY,
 } from "../src/index.mjs";
@@ -286,15 +286,15 @@ describe("gatherDoctorReport — full report", () => {
     return { [LLM_KEY]: provisionedLlm(), [MCP_KEY]: publicUrlRow() };
   }
 
-  it("happy path: token mint OK, local + public tools/list incl. CMS-write tool → those PASS", async () => {
+  it("happy path: token mint OK, local + public tools/list answer → those PASS", async () => {
     const TOKEN = "super-secret-token-NEVER-LOG";
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () =>
         jsonResponse(200, { access_token: TOKEN }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_wordpress_start" }, { name: "crm_contact_search" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }, { name: "crm_account_search" }] } }),
       "POST https://node.example.ts.net/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_account_search" }, { name: "crm_contact_search" }] } }),
     });
     const report = await gatherDoctorReport({
       client: createMetadataClient(baseStore()),
@@ -336,7 +336,7 @@ describe("gatherDoctorReport — full report", () => {
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_wordpress_start" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }] } }),
       "POST https://node.example.ts.net/api/mcp": () => {
         throw new Error("ETIMEDOUT");
       },
@@ -353,31 +353,267 @@ describe("gatherDoctorReport — full report", () => {
     expect(byId(report, "public-reachability").verdict).toBe("skip");
   });
 
-  it("local tools/list missing the CMS-write tool → FAIL (broad prefix would false-pass)", async () => {
-    const fetchImpl = makeFetch({
-      "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
-      "POST http://localhost:3000/api/mcp": () =>
-        // a LinkedIn publish tool must NOT satisfy the CMS-write requirement
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_publish_linkedin_start" }, { name: "crm_contact_search" }] } }),
-      "POST https://node.example.ts.net/api/mcp": () => jsonResponse(200, { result: { tools: [] } }),
+  // Both endpoints answer with the given names; a null list makes that endpoint
+  // unreachable.
+  async function reportForToolLists(localNames, publicNames) {
+    const answer = (names) => () => {
+      if (names === null) throw new Error("ECONNREFUSED");
+      return jsonResponse(200, { result: { tools: names.map((name) => ({ name })) } });
+    };
+    return gatherDoctorReport({
+      client: createMetadataClient(baseStore()),
+      schemaName: SCHEMA,
+      env: ENV,
+      repoRoot: process.cwd(),
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
+        "POST http://localhost:3000/api/mcp": answer(localNames),
+        "POST https://node.example.ts.net/api/mcp": answer(publicNames),
+      }),
+      dockerImpl: NO_DOCKER,
     });
+  }
+
+  it("no tool is required by name: any non-empty list passes, locally and publicly", async () => {
+    const report = await reportForToolLists(["some_tool"], ["some_tool"]);
+    expect(byId(report, "local-tools-list").verdict).toBe("pass");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("an empty tools/list FAILS, locally and publicly", async () => {
+    const report = await reportForToolLists([], []);
+    expect(byId(report, "local-tools-list").verdict).toBe("fail");
+    expect(byId(report, "local-tools-list").detail).toMatch(/returned 0 tools/);
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+    expect(byId(report, "public-reachability").detail).toMatch(/returned 0 tools/);
+  });
+
+  it("an empty public list FAILS even when there is no local list", async () => {
+    const report = await reportForToolLists(null, []);
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+  });
+
+  it("no local list: a public list with one tool passes", async () => {
+    const report = await reportForToolLists(null, ["some_tool"]);
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("a public list that holds every local name and more passes", async () => {
+    const report = await reportForToolLists(["tool_a"], ["tool_b", "tool_a"]);
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("--fix plans no `setup dev` when no write tool is listed", async () => {
+    const report = await reportForToolLists(["some_tool"], ["some_tool"]);
+    expect(planDoctorFixActions(report)).not.toContain("setup");
+  });
+
+  // Both endpoints answer tools/list in pages. `pageOf(cursor)` gives one
+  // answer's `result`; every cursor that was asked for is recorded per endpoint.
+  async function reportForPagedLists(localPageOf, publicPageOf) {
+    const asked = { local: [], public: [] };
+    const answer = (side, pageOf) => (url, opts) => {
+      const cursor = JSON.parse(opts.body).params.cursor;
+      asked[side].push(cursor);
+      return jsonResponse(200, { result: pageOf(cursor) });
+    };
     const report = await gatherDoctorReport({
       client: createMetadataClient(baseStore()),
       schemaName: SCHEMA,
       env: ENV,
       repoRoot: process.cwd(),
-      fetchImpl,
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
+        "POST http://localhost:3000/api/mcp": answer("local", localPageOf),
+        "POST https://node.example.ts.net/api/mcp": answer("public", publicPageOf),
+      }),
       dockerImpl: NO_DOCKER,
     });
+    return { report, asked };
+  }
+
+  const toolPage = (names, nextCursor) => ({ tools: names.map((name) => ({ name })), nextCursor });
+  const twoPages = (first, second) => (cursor) =>
+    cursor === undefined ? toolPage(first, "page-2") : toolPage(second);
+
+  it("a public list split over two pages holds every local name", async () => {
+    const { report, asked } = await reportForPagedLists(
+      () => toolPage(["tool_a", "tool_b"]),
+      twoPages(["tool_a"], ["tool_b"]),
+    );
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+    expect(asked.public).toEqual([undefined, "page-2"]);
+    expect(planDoctorFixActions(report)).not.toContain("setup");
+  });
+
+  it("a local tool on a later page is compared with the public list", async () => {
+    const { report } = await reportForPagedLists(
+      twoPages(["tool_a"], ["tool_b"]),
+      () => toolPage(["tool_a"]),
+    );
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+    expect(byId(report, "public-reachability").verdict).toBe("fail");
+    expect(byId(report, "public-reachability").detail).toMatch(/missing 1 of the 2 tool\(s\)/);
+  });
+
+  it("a list that does not end stops at the page cap and FAILS", async () => {
+    let n = 0;
+    const endless = () => toolPage(["tool_a"], `page-${(n += 1)}`);
+    const { report, asked } = await reportForPagedLists(endless, endless);
+    for (const id of ["local-tools-list", "public-reachability"]) {
+      expect(byId(report, id).verdict).toBe("fail");
+      expect(byId(report, id).detail).toMatch(/did not end after 100 pages/);
+    }
+    expect(asked.local).toHaveLength(100);
+    expect(asked.public).toHaveLength(100);
+  });
+
+  it("a repeated page cursor FAILS at once", async () => {
+    const stuck = () => toolPage(["tool_a"], "again");
+    const { report, asked } = await reportForPagedLists(stuck, stuck);
+    for (const id of ["local-tools-list", "public-reachability"]) {
+      expect(byId(report, id).verdict).toBe("fail");
+      expect(byId(report, id).detail).toMatch(/repeated a page cursor/);
+    }
+    expect(asked.local).toEqual([undefined, "again"]);
+  });
+
+  it("a page cursor that is not text FAILS", async () => {
+    const broken = () => toolPage(["tool_a"], 7);
+    const { report } = await reportForPagedLists(broken, broken);
     expect(byId(report, "local-tools-list").verdict).toBe("fail");
-    expect(byId(report, "local-tools-list").detail).toMatch(/no CMS-write tool/i);
+    expect(byId(report, "public-reachability").detail).toMatch(/not text/);
+  });
+
+  // Like reportForPagedLists, but `answerFor(cursor, options)` gives one side's
+  // whole response (or throws), so a later page can go wrong.
+  const BEARER = "minted-bearer-value";
+  function gatherWithAnswers(localAnswer, publicAnswer) {
+    const route = (answer) => (url, opts) => answer(JSON.parse(opts.body).params.cursor, opts);
+    return gatherDoctorReport({
+      client: createMetadataClient(baseStore()),
+      schemaName: SCHEMA,
+      env: ENV,
+      repoRoot: process.cwd(),
+      fetchImpl: makeFetch({
+        "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: BEARER }),
+        "POST http://localhost:3000/api/mcp": route(localAnswer),
+        "POST https://node.example.ts.net/api/mcp": route(publicAnswer),
+      }),
+      dockerImpl: NO_DOCKER,
+    });
+  }
+  const listAnswer = (names, nextCursor) => jsonResponse(200, { result: toolPage(names, nextCursor) });
+  const whole = (names) => () => listAnswer(names);
+  // Page 1 lists tool_a and names a next page; `second` answers that page.
+  const brokenSecondPage = (second) => (cursor, opts) =>
+    cursor === undefined ? listAnswer(["tool_a"], "page-2") : second(opts);
+  const rpcError = (message) => () =>
+    jsonResponse(200, { jsonrpc: "2.0", id: 2, error: { code: -32602, message } });
+  const notJson = () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      throw new SyntaxError("Unexpected token <");
+    },
+  });
+
+  it.each([
+    ["a JSON-RPC error", rpcError("Invalid cursor"), /page 2 answered without a tool list \(JSON-RPC error -32602: Invalid cursor\)/],
+    ["a result without a tool list", () => jsonResponse(200, { result: {} }), /page 2 answered without a tool list$/],
+    ["a null body", () => jsonResponse(200, null), /page 2 answered without a tool list$/],
+    ["a body that is not JSON", notJson, /page 2 answered without a tool list \(the answer is not JSON\)/],
+    ["an HTTP error", () => jsonResponse(500, {}), /returned HTTP 500 on page 2/],
+    ["an entry without a name", () => jsonResponse(200, { result: { tools: [{ name: "tool_b" }, {}] } }), /page 2 holds a tool entry without a name/],
+    ["an entry with an empty name", () => listAnswer([""]), /page 2 holds a tool entry without a name/],
+  ])("a later page that answers with %s FAILS, locally and publicly", async (_what, second, detail) => {
+    const local = await gatherWithAnswers(brokenSecondPage(second), whole(["tool_a"]));
+    expect(byId(local, "local-tools-list").verdict).toBe("fail");
+    expect(byId(local, "local-tools-list").detail).toMatch(detail);
+
+    const pub = await gatherWithAnswers(whole(["tool_a", "tool_b"]), brokenSecondPage(second));
+    expect(byId(pub, "public-reachability").verdict).toBe("fail");
+    expect(byId(pub, "public-reachability").detail).toMatch(detail);
+  });
+
+  it("a later page that cannot be reached SKIPS, as the first page does", async () => {
+    const down = () => {
+      throw new Error("ETIMEDOUT");
+    };
+    const report = await gatherWithAnswers(brokenSecondPage(down), brokenSecondPage(down));
+    expect(byId(report, "local-tools-list").verdict).toBe("skip");
+    expect(byId(report, "public-reachability").verdict).toBe("skip");
+  });
+
+  it("a first page that is a JSON-RPC error FAILS with its code", async () => {
+    const report = await gatherWithAnswers(rpcError("Invalid request"), whole(["tool_a"]));
+    expect(byId(report, "local-tools-list").detail).toMatch(/page 1 .*JSON-RPC error -32602: Invalid request/);
+  });
+
+  it("a JSON-RPC error message is cut short and never shows the Bearer", async () => {
+    const report = await gatherWithAnswers(
+      rpcError(`bad bearer ${BEARER}\n${"x".repeat(500)}`),
+      whole(["tool_a"]),
+    );
+    const detail = byId(report, "local-tools-list").detail;
+    expect(detail).toContain("bad bearer [token] ");
+    expect(detail).not.toContain(BEARER);
+    expect(detail).not.toContain("\n");
+    expect(detail.length).toBeLessThan(220);
+  });
+
+  it("a name that two pages list counts once", async () => {
+    const twice = (cursor) => (cursor === undefined ? listAnswer(["tool_a"], "p2") : listAnswer(["tool_a", "tool_b"]));
+    const report = await gatherWithAnswers(twice, whole(["tool_a", "tool_b"]));
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+  });
+
+  it("an empty-string marker names another page and a null marker ends the list", async () => {
+    const asked = [];
+    const emptyMarker = (cursor) => {
+      asked.push(cursor);
+      return cursor === undefined ? listAnswer(["tool_a"], "") : listAnswer(["tool_b"], null);
+    };
+    const report = await gatherWithAnswers(emptyMarker, whole(["tool_a", "tool_b"]));
+    expect(asked).toEqual([undefined, ""]);
+    expect(byId(report, "local-tools-list").detail).toBe("2 tool(s)");
+    expect(byId(report, "public-reachability").verdict).toBe("pass");
+  });
+
+  it("a list that keeps paging past 30 s stops there and SKIPS", async () => {
+    vi.useFakeTimers();
+    try {
+      let pages = 0;
+      // Every page arrives after 4 s, within its own bound, and names a next one.
+      const slow = (_cursor, opts) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve(listAnswer(["tool_a"], `page-${(pages += 1)}`)), 4000);
+          opts.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+      const run = gatherWithAnswers(slow, slow);
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      const report = await run;
+      for (const id of ["local-tools-list", "public-reachability"]) {
+        expect(byId(report, id).verdict).toBe("skip");
+        expect(byId(report, id).detail).toMatch(/did not finish within 30 s/);
+      }
+      // Seven whole pages per list; the eighth is cut at the bound.
+      expect(pages).toBe(14);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("creds-only (no public URL): token-mint still runs but public is SKIP, llm-mcp-access FAIL", async () => {
     const fetchImpl = makeFetch({
       "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
       "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
+        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }] } }),
     });
     const report = await gatherDoctorReport({
       client: createMetadataClient({ [LLM_KEY]: provisionedLlm(), [MCP_KEY]: {} }),
@@ -456,28 +692,13 @@ describe("gatherDoctorReport — full report", () => {
     expect(byId(report, "drupal-readiness").verdict).toBe("skip");
   });
 
-  it("public reachability: tools present but NO CMS-write tool → FAIL (stale/wrong endpoint; codex must-fix)", async () => {
-    const fetchImpl = makeFetch({
-      "POST http://localhost:3000/api/auth/oauth2/token": () => jsonResponse(200, { access_token: "t" }),
-      "POST http://localhost:3000/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "blog_post_update" }] } }),
-      // public endpoint answers but exposes only generic tools (e.g. a stale,
-      // wrong instance) — must NOT pass the provider-facing gate.
-      "POST https://node.example.ts.net/api/mcp": () =>
-        jsonResponse(200, { result: { tools: [{ name: "crm_contact_search" }, { name: "crm_account_search" }] } }),
-    });
-    const report = await gatherDoctorReport({
-      client: createMetadataClient(baseStore()),
-      schemaName: SCHEMA,
-      env: ENV,
-      repoRoot: process.cwd(),
-      fetchImpl,
-      dockerImpl: NO_DOCKER,
-    });
+  it("a public list that misses a local name FAILS (stale/wrong endpoint)", async () => {
+    const report = await reportForToolLists(["tool_a", "tool_b"], ["tool_a", "tool_c"]);
     expect(byId(report, "local-tools-list").verdict).toBe("pass");
     const pub = byId(report, "public-reachability");
     expect(pub.verdict).toBe("fail");
-    expect(pub.detail).toMatch(/no CMS-write tool/i);
+    expect(pub.detail).toMatch(/missing 1 of the 2 tool\(s\)/);
+    expect(planDoctorFixActions(report)).toContain("setup");
   });
 
   it("WP readiness: route present but a required plugin inactive → FAIL", async () => {
@@ -520,11 +741,6 @@ describe("gatherDoctorReport — full report", () => {
     const total = report.counts.pass + report.counts.fail + report.counts.skip;
     expect(total).toBe(report.assertions.length);
     expect(report.assertions.length).toBe(8);
-  });
-
-  it("DOCTOR_CMS_WRITE_TOOLS excludes LinkedIn publish tools", () => {
-    expect(DOCTOR_CMS_WRITE_TOOLS).toContain("blog_post_publish_wordpress_start");
-    expect(DOCTOR_CMS_WRITE_TOOLS).not.toContain("blog_post_publish_linkedin_start");
   });
 });
 

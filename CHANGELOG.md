@@ -6,6 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`cinatra extensions submit` accepts the version ranges of a needed
+  extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or
+  `>=1.2.0 <2.0.0`, and prints the notices of the marketplace's answer, one line
+  each. A notice does not change the exit code.
+
+- **Without a marketplace token in the shell, `cinatra extensions submit` with
+  `--app-url` or `--profile` submits through that instance**, which uses its own
+  stored marketplace login. A token in the shell takes precedence. Through an
+  instance, each needed extension must be named with an exact version.
+
 ### Added
 
 - **A development install and a preview now start with the email safety switch
@@ -325,6 +337,23 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A scaffolded agent names no model.** The agent template no longer writes a
+  fixed provider and model, so a new agent follows the default of the instance.
+  A step that needs a certain model or capability declares it.
+- **The shared Twenty CRM can start from the connector's own compose file.** A
+  development install built the stack from the product checkout's compose file
+  only. It now reads `cinatra/dev/services/compose.yml` of the checkout's
+  `twenty-connector` when that file is there (`dev-services/compose.yml` in a
+  connector pinned before the file moved), and the checkout's compose file
+  when the connector has neither. The stack is the same from all of them:
+  project, container names, loopback ports, volumes and logins, so an existing
+  stack is reused and keeps its data. The connector's file binds each image to a digest. A connector file
+  that is there but cannot be used, or that holds a part the shared stack does
+  not carry (`include`, `extends`, another service, a read-only or external
+  volume), stops the command with the reason; the checkout's file is then not
+  used in its place. One line names the file that was used. The package `yaml`
+  is a new dependency. The README lists what a connector file may use.
+
 - **A new extension calls Cinatra's shared extension check and carries no copy of
   it.** `cinatra create-extension` used to write its own check script,
   `extension-kind-gate.mjs`, into every new repository, where it went out of date.
@@ -336,6 +365,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   connector` now writes `cinatra/config.json`, the file the shared check and the
   install both require of a connector. It starts with the default scope `admin`;
   change it to the scope your connector is meant for.
+
+- **A new artifact extension declares its own type and carries no skill.**
+  `cinatra create-extension artifact` put a matcher's `SKILL.md` into the
+  package, which an instance refuses, and declared no type for the instance to
+  register. The manifest now declares one type in
+  `cinatra.artifact.objectTypes`. Recognizing the type by a file's content needs
+  a matcher skill in a package of its own, which the scaffold does not create.
 
 - **A new artifact with a UI exports its renderer under the key the host reads.**
   `create-extension artifact --with-ui` wrote `./renderers/detail`; the host and
@@ -418,6 +454,43 @@ project adheres to [Semantic Versioning](https://semver.org/).
   recorded on, never the one that was merely asked for.
 
 ### Fixed
+
+- **`cinatra extensions submit` accepts a needed extension that still waits for
+  approval.** The command asked the package registry itself and refused every
+  package whose needed extension was not published yet. The marketplace decides
+  now, and its refusal names each needed extension that is neither published nor
+  waiting for approval. The command sends the needed extensions as exact
+  versions, which the marketplace requires; for a range it takes the highest
+  published version that fits, or else one of your own that waits for approval.
+  Submit the needed extensions first. `--skip-dependency-check` is not needed
+  any more and is ignored.
+- **A package made by `cinatra create-extension` for the `agent` and `connector`
+  kinds now has what an instance asks for at install.** The agent manifest
+  carries the fields the agent install requires (`packageType`,
+  `manifestVersion`, `riskLevel` and the others); without them the install was
+  refused. The connector's server entry is one JavaScript file, `register.mjs`;
+  an instance refuses the TypeScript entry the scaffold wrote before.
+  A name that starts with a digit, for example `1password`, now gives valid
+  JavaScript identifiers.
+
+- **A new agent extension no longer carries a `SKILL.md`.** `cinatra
+  create-extension agent` put the agent's prompt into a skill file, and an
+  instance refuses a skill file in a package that is not a skill. The prompt is
+  now in the flow, in the `system` field of the model step of
+  `cinatra/oas.json`.
+
+- **`cinatra doctor` no longer requires a tool by name.** Its two tool-list
+  checks passed only when the instance listed one of two blog tools. Which tools
+  an instance lists depends on what is installed and changes between releases, so
+  a healthy instance could be reported as failing. `local-tools-list` now passes
+  when the authenticated list holds at least one tool, and `public-reachability`
+  passes when the public list holds every tool of the local list (with no local
+  list, at least one tool). Both lists are now read to their last page. A list
+  that never ends, and a page that is answered without a tool list or holds an
+  entry without a name, is a failure; one list may take 30 seconds in all, after
+  which its check is skipped. `--fix` therefore no longer runs `setup dev`
+  because a particular write tool is absent. The doctor no longer proves that any
+  one write tool exists.
 
 - **`cinatra instance wayflow start --instance <name>` now starts a runtime that
   can serve its instance.** Three things kept a runtime started this way from

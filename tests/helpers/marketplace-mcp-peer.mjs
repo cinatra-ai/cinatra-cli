@@ -31,7 +31,7 @@ export const SUBMIT_TOOL = "cinatra-extension-submit-for-review";
  * NOTE the local is named `srv`, never `server` — matching the sibling repo's
  * guard against a test fixture being picked up by primitive-inventory scanners.
  */
-function buildPeer({ toolResult, isError = false } = {}) {
+function buildPeer({ toolResult, isError = false, errorText = "vendor not approved", answers = {} } = {}) {
   const srv = new McpServer({ name: "Cinatra Marketplace (test peer)", version: "0.0.1" });
   srv.registerTool(
     SUBMIT_TOOL,
@@ -42,7 +42,7 @@ function buildPeer({ toolResult, isError = false } = {}) {
     },
     async () => {
       if (isError) {
-        return { isError: true, content: [{ type: "text", text: "vendor not approved" }] };
+        return { isError: true, content: [{ type: "text", text: errorText }] };
       }
       // A FIXED marketplace-shaped answer rather than an echo of the arguments.
       // The peer declares an empty input schema, so the server strips unknown
@@ -61,6 +61,9 @@ function buildPeer({ toolResult, isError = false } = {}) {
       };
     },
   );
+  for (const [name, answer] of Object.entries(answers)) {
+    srv.registerTool(name, { title: name, description: "test double", inputSchema: {} }, async () => answer);
+  }
   return srv;
 }
 
@@ -125,6 +128,8 @@ async function legacyOnlyPeerHandler(request, opts) {
  * @param {"modern"|"legacyOnly"} [options.era]   which peer class to serve
  * @param {object}  [options.toolResult]          structuredContent to return
  * @param {boolean} [options.isError]             return an `isError` tool result
+ * @param {string}  [options.errorText]           the text of that result
+ * @param {object}  [options.answers]             further tools, by name, with their fixed tool result
  * @returns {Promise<{ baseUrl: string, frames: object[], close: () => Promise<void> }>}
  */
 export async function startMarketplacePeer(options = {}) {

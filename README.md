@@ -100,6 +100,23 @@ Accepted range **1000 .. 21600000** ms (1 second .. 6 hours). Notes:
   step starts over from the beginning. So if a *single* step takes longer than
   the budget, retrying will never get past it; raise the budget instead.
 
+### The Twenty CRM on a development install and a preview
+
+A development or preview install starts one Twenty CRM that every instance on
+the machine shares (`--no-twenty` turns it off). Its services come from
+`extensions/cinatra-ai/twenty-connector/cinatra/dev/services/compose.yml` when
+the checkout has that file. A connector pinned before the file moved there keeps
+it in `dev-services/compose.yml`, which is read second. With neither file, the
+services come from the checkout's `docker-compose.yml`. A connector file that is
+there but cannot be used stops the install.
+
+The connector's file may declare only the four Twenty services, their three
+volumes and the default network, with the container names, loopback ports and
+mounts the shared stack has today. A service may use `command`,
+`container_name`, `depends_on`, `entrypoint`, `environment`, `healthcheck`,
+`image`, `labels`, `networks`, `ports`, `restart` and `volumes`. A connector file
+that needs any other setting needs a change to this tool first.
+
 ### Email safety on a development install and a preview
 
 A Cinatra instance has an email safety switch: the page
@@ -842,11 +859,30 @@ package pins `@cinatra-ai/sdk-extensions` as an optional peer; nothing is
 installed for you. Run `cinatra create-extension --help` for the kinds and
 options.
 
+An `agent` package carries its system prompt in `cinatra/oas.json`, in the
+`system` field of the step that calls the model; it holds no `SKILL.md`, because
+an instance installs a `SKILL.md` only from a `skill` package.
+
+A `connector` package has a plain JavaScript server entry, `register.mjs`, because
+an instance refuses a TypeScript one.
+
 Add `--assistant` to the `agent` kind to also ship a `cinatra/config.json`
 assistant declaration — an agent-kind assistant the host adopts as a first-class
 chat assistant (its own handle, persona, skill bundle, launch, and delivery):
 
     cinatra create-extension agent support-bot --assistant
+
+The `artifact` kind makes one package that declares an artifact type of its own,
+in `cinatra.artifact.objectTypes`; people and agents can give that type to
+content. Recognizing the type by a file's content needs a matcher skill, which is
+a separate `skill` package. The scaffold does not create it.
+
+Submit the built package to the marketplace for review:
+
+    cinatra extensions submit cinatra-ai-invoice-extractor-0.1.0.tgz
+
+If it needs other extensions, submit those first. Each needed extension must be
+published or waiting for approval; otherwise the submission is refused by name.
 
 ## Repo structure
 

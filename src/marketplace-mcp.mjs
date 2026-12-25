@@ -92,6 +92,9 @@ function authHeaders(token) {
   return { Authorization: value };
 }
 
+/** No token is set. The message is this module's own text, so a caller can show it as it stands. */
+export class MarketplaceTokenError extends Error {}
+
 function extractText(result) {
   const content = result?.content;
   if (!Array.isArray(content)) return null;
@@ -119,10 +122,8 @@ function mcpToolName(abilityKey) {
  * ERROR SURFACE (cinatra#2218 CLI leg). This module classifies nothing: its own
  * four failure messages below are verbatim-preserved across the v1 -> v2 move,
  * and every other failure propagates as the client library raised it. The sole
- * consumer, `runExtensionsSubmit`, does not catch, and `bin/cinatra.mjs` prints
- * `error.message` and exits non-zero — so the message TEXT is the whole contract
- * (no CLI code branches on an SDK error class, a `.code`, or a message prefix;
- * audited repo-wide).
+ * consumer is `extensions-submit.mjs`: it shows the text of a failed submission,
+ * and of a failed lookup only a `.code`, never the text.
  *
  * Two measured v1 -> v2 text deltas, both non-breaking here:
  *   * v2 drops v1's "Streamable HTTP error: " / "MCP error <code>: " message
@@ -146,7 +147,7 @@ export async function callMarketplaceTool(abilityKey, args, opts = {}) {
     process.env.CINATRA_MARKETPLACE_VENDOR_TOKEN ??
     process.env.MARKETPLACE_INSTANCE_TOKEN;
   if (!token) {
-    throw new Error(
+    throw new MarketplaceTokenError(
       "No marketplace token set. Export CINATRA_MARKETPLACE_VENDOR_TOKEN (CI vendor token) " +
         "or MARKETPLACE_INSTANCE_TOKEN (local) before submitting to the marketplace.",
     );

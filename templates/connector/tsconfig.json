@@ -1,5 +1,5 @@
 {
-  "//": "Standalone strict TypeScript config for a Cinatra extension repo. Extends nothing — the package compiles on its own. Targets the package's own src/.",
+  "//": "Standalone strict TypeScript config for a Cinatra extension repo. Extends nothing — the package checks on its own. It checks the JavaScript entry; nothing is written.",
   "compilerOptions": {
     "target": "ES2023",
     "module": "ESNext",
@@ -13,14 +13,11 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
-    "outDir": "dist",
-    "rootDir": "src",
-    "noEmit": false,
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "include": ["register.mjs"],
   "exclude": ["node_modules", "dist"]
 }
