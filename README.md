@@ -877,6 +877,13 @@ in `cinatra.artifact.objectTypes`; people and agents can give that type to
 content. Recognizing the type by a file's content needs a matcher skill, which is
 a separate `skill` package. The scaffold does not create it.
 
+Submit the built package to the marketplace for review:
+
+    cinatra extensions submit cinatra-ai-invoice-extractor-0.1.0.tgz
+
+If it needs other extensions, submit those first. Each needed extension must be
+published or waiting for approval; otherwise the submission is refused by name.
+
 ## Repo structure
 
 ```

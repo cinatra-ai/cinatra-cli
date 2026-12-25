@@ -5,10 +5,11 @@
 //   1. Read the tarball bytes from disk.
 //   2. Extract `package.json` via pacote to derive `name` + `version`.
 //      `name` MUST be of the form `@<namespace>/<extension-stem>`.
-//   3. Compute sha256(bytes) + size; base64-encode.
-//   4. Call `cinatra/extension-submit-for-review` over MCP. The marketplace
-//      verifies digest + size, stages the tarball into the hidden scope,
-//      and records a `pending` submission.
+//   3. List the extensions it needs as exact versions.
+//   4. Compute sha256(bytes) + size; base64-encode.
+//   5. Call `cinatra/extension-submit-for-review` over MCP. The marketplace
+//      verifies digest + size and the needed versions, stages the tarball into
+//      the hidden scope, and records a `pending` submission.
 //
 // Vendor surface intentionally minimal: no flags for `--namespace` etc. The
 // tarball's own `package.json` is the source of truth — that matches the
@@ -20,12 +21,82 @@ import { resolve as resolvePath } from "node:path";
 import { createHash } from "node:crypto";
 
 import pacote from "pacote";
+import semver from "semver";
 
 import { callMarketplaceTool } from "./marketplace-mcp.mjs";
-import {
-  assertDependencyOrdering,
-  DEFAULT_REGISTRY_URL,
-} from "./extensions-dependency-gate.mjs";
+
+const PAGE_SIZE = 100;
+
+/**
+ * The needed extensions of a manifest as [name, constraint] pairs, as the
+ * marketplace reads them: the required runtime and install-time entries of
+ * `cinatra.dependencies`, or else every entry of the older
+ * `cinatra.agentDependencies`. It names a malformed entry itself.
+ */
+function neededExtensions(manifest) {
+  const cinatra = manifest?.cinatra ?? {};
+  if (cinatra.dependencies === undefined) {
+    return Object.entries(cinatra.agentDependencies ?? {}).map(([name, range]) => [name, { kind: "semver-range", range }]);
+  }
+  if (!Array.isArray(cinatra.dependencies)) return [];
+  return cinatra.dependencies
+    .filter((e) => e?.requirement === "required" && ["runtime", "install-time"].includes(e.edgeType))
+    .map((e) => [e.packageName, e.versionConstraint]);
+}
+
+/**
+ * The needed extensions as exact versions, `@scope/name@1.2.3`. An exact version
+ * is taken as it stands. For a range the marketplace is asked which versions
+ * there are: a published one that fits comes first, because the submission can
+ * then be approved at once; else one of this vendor that waits for approval.
+ *
+ * @param {object} manifest  the tarball's package.json
+ * @param {(ability: string, args: object) => Promise<any>} [ask]
+ * @returns {Promise<string[]>}
+ */
+export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
+  const needed = [];
+  let own;
+  for (const [name, constraint] of neededExtensions(manifest)) {
+    const wanted = constraint?.kind === "exact" ? constraint.version : constraint?.range;
+    if (semver.valid(wanted) === wanted && typeof wanted === "string") {
+      needed.push(`${name}@${wanted}`);
+      continue;
+    }
+    if (wanted !== "*" && !/^\^\d+\.\d+\.\d+$/.test(wanted ?? "")) {
+      throw new Error(
+        `This extension cannot be submitted: the version of the needed extension "${name}" must be an exact one ` +
+          `such as "1.2.3", or a range such as "^1.2.3" or "*".`,
+      );
+    }
+    own ??= await readOwnSubmissions(ask);
+    const { latest_version: latest } = await ask("extension_get", { package_name: name });
+    const versions = (...states) =>
+      own.filter((s) => `${s.namespace}/${s.extension_name}` === name && states.includes(s.status)).map((s) => s.version);
+    const published = versions("promoted");
+    // A vendor also gets an approved version here that is not published yet.
+    if (latest && !versions("approved").includes(latest)) published.push(latest);
+    const version = semver.maxSatisfying(published, wanted) ?? semver.maxSatisfying(versions("pending", "approved"), wanted);
+    if (!version) {
+      throw new Error(
+        `This extension cannot be submitted: for the needed extension "${name}" no version was found that fits "${wanted}" ` +
+          `and is published or waits for approval${published.length > 0 ? ` (published: ${published.join(", ")})` : ""}. ` +
+          "Submit the needed extensions first. If another vendor submitted it, name the exact version.",
+      );
+    }
+    needed.push(`${name}@${version}`);
+  }
+  return needed;
+}
+
+async function readOwnSubmissions(ask) {
+  const all = [];
+  for (;;) {
+    const { submissions } = await ask("extension_submission_list_self", { limit: PAGE_SIZE, offset: all.length });
+    all.push(...submissions);
+    if (submissions.length < PAGE_SIZE) return all;
+  }
+}
 
 /**
  * @param {string[]} args  the args AFTER `cinatra extensions submit`
@@ -35,7 +106,7 @@ export async function runExtensionsSubmit(args) {
   const tarballPathArg = positional[0];
   if (!tarballPathArg) {
     throw new Error(
-      "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"] [--skip-dependency-check]",
+      "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"]",
     );
   }
   const tarballPath = resolvePath(process.cwd(), tarballPathArg);
@@ -81,32 +152,15 @@ export async function runExtensionsSubmit(args) {
     throw new Error("Tarball package.json is missing a `version` field.");
   }
 
-  // Dependency-ordering preflight: every @cinatra-ai/* EXTENSION EDGE this package
-  // declares in its canonical `cinatra.dependencies` MUST already be published on
-  // the registry (these extension packages live ONLY there). Host-internal SDK/app
-  // peers (sdk-extensions, sdk-ui, mcp-client, …) are NOT edges — they are
-  // host-provided under model-B and intentionally never on the registry, so the
-  // gate skips them. Fail BEFORE submit if a real edge is missing — submitting
-  // would produce a public repo that can't install a sibling extension it needs.
-  // The marketplace re-validates at approval; this is the fast local preflight. A
-  // zero-dep / host-internal-only package passes trivially (no probes).
-  const skipDependencyCheck = args.includes("--skip-dependency-check");
-  if (skipDependencyCheck) {
-    process.stderr.write(
-      "⚠ --skip-dependency-check: bypassing the @cinatra-ai/* dependency-ordering gate. " +
-        "Only safe if you have independently confirmed the closure is published.\n",
-    );
-  } else {
-    const registryUrl = (process.env.CINATRA_REGISTRY_URL || DEFAULT_REGISTRY_URL).trim();
-    // A read-scope registry token (distinct from the marketplace submit token);
-    // not required once the registry's public-read flip is live.
-    const registryToken = process.env.CINATRA_REGISTRY_TOKEN;
-    const report = await assertDependencyOrdering({ manifest, registryUrl, token: registryToken });
-    if (report.deps.length > 0) {
-      process.stderr.write(
-        `Dependency-ordering gate OK — ${report.satisfied.length}/${report.deps.length} @cinatra-ai/* dependency(ies) present on ${registryUrl}.\n`,
-      );
-    }
+  // The marketplace checks the needed extensions: each one must be published or
+  // waiting for approval, and its refusal names every one that is neither. It
+  // wants them as exact versions beside the tarball.
+  if (args.includes("--skip-dependency-check")) {
+    process.stderr.write("--skip-dependency-check has no effect: the marketplace checks the needed extensions.\n");
+  }
+  const deps = await readNeededVersions(manifest);
+  if (deps.length > 0) {
+    process.stderr.write(`Needed extensions: ${deps.join(", ")}\n`);
   }
 
   // Digest the raw bytes (the marketplace recomputes + verifies).
@@ -126,6 +180,7 @@ export async function runExtensionsSubmit(args) {
     artifact_size_bytes: artifactSizeBytes,
     tarball_base64: tarballBase64,
     ...(description ? { description } : {}),
+    ...(deps.length > 0 ? { deps } : {}),
   });
 
   process.stdout.write(

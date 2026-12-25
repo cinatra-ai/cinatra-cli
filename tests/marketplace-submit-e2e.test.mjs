@@ -33,13 +33,13 @@ let workDir;
 let tarballPath;
 
 /** Build a real .tgz with npm's `package/` prefix so pacote can read it. */
-async function buildTarball(dir) {
+async function buildTarball(dir, dependencies) {
   const pkgDir = join(dir, "package");
   await mkdir(pkgDir, { recursive: true });
   await writeFile(
     join(pkgDir, "package.json"),
     JSON.stringify(
-      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill" } },
+      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill", dependencies } },
       null,
       2,
     ),
@@ -60,11 +60,11 @@ async function buildTarball(dir) {
  * exits, and both sides deadlock until the timeout. Sibling suites can use
  * `spawnSync` safely because nothing here has to serve the child while it runs.
  */
-function runSubmit(extraEnv, args = []) {
+function runSubmit(extraEnv, args = [], tarball = tarballPath) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       process.execPath,
-      [BIN, "extensions", "submit", tarballPath, "--skip-dependency-check", ...args],
+      [BIN, "extensions", "submit", tarball, ...args],
       {
         env: {
           ...process.env,
@@ -193,5 +193,77 @@ describe("`cinatra extensions submit` — real command against a real MCP peer",
     } finally {
       await peer.close();
     }
+  }, 90_000);
+});
+
+describe("`cinatra extensions submit` with a needed extension", () => {
+  const needs = (versionConstraint) => [
+    { packageName: "@cinatra-ai/base-connector", kind: "connector", edgeType: "runtime", requirement: "required", versionConstraint },
+  ];
+
+  /** Submit a package with that needed extension; the registry knows none of it. */
+  async function submitNeeding(versionConstraint, peerOptions, args = []) {
+    const dir = await mkdtemp(join(workDir, "needs-"));
+    const tarball = await buildTarball(dir, needs(versionConstraint));
+    const peer = await startMarketplacePeer({ era: "legacyOnly", ...peerOptions });
+    try {
+      const env = { MARKETPLACE_BASE_URL: peer.baseUrl, CINATRA_REGISTRY_URL: peer.baseUrl, CINATRA_MARKETPLACE_VENDOR_TOKEN: "vendor-token" };
+      const res = await runSubmit(env, args, tarball);
+      const calls = peer.frames.filter((f) => f.rpcMethod === "tools/call").map((f) => JSON.parse(f.body).params);
+      return { ...res, calls, submitted: calls.find((c) => c.name === "cinatra-extension-submit-for-review")?.arguments };
+    } finally {
+      await peer.close();
+    }
+  }
+
+  it("submits one that needs an exact version and leaves the check to the marketplace", async () => {
+    const res = await submitNeeding({ kind: "exact", version: "1.2.0" });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("submission_id: sub_123");
+    expect(res.submitted.deps).toEqual(["@cinatra-ai/base-connector@1.2.0"]);
+    expect(res.calls).toHaveLength(1);
+  }, 90_000);
+
+  it("submits one whose needed extension waits for approval, without an extra option", async () => {
+    const res = await submitNeeding({ kind: "semver-range", range: "^1.2.0" }, {
+      answers: {
+        "cinatra-extension-get": { name: "@cinatra-ai/base-connector", latest_version: null },
+        "cinatra-extension-submission-list-self": {
+          submissions: [{ namespace: "@cinatra-ai", extension_name: "base-connector", version: "1.2.4", status: "pending" }],
+        },
+      },
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toContain("Needed extensions: @cinatra-ai/base-connector@1.2.4");
+    expect(res.submitted.deps).toEqual(["@cinatra-ai/base-connector@1.2.4"]);
+  }, 90_000);
+
+  it("shows the marketplace's refusal of one that is neither published nor submitted, word for word", async () => {
+    const errorText =
+      'This extension cannot be submitted: the needed extension "@cinatra-ai/base-connector@1.2.0" is not published and does not wait for approval.';
+    const res = await submitNeeding({ kind: "exact", version: "1.2.0" }, { isError: true, errorText });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(errorText);
+    expect(res.stdout).toBe("");
+  }, 90_000);
+
+  it("names the needed extension when no version fits the range, and submits nothing", async () => {
+    const res = await submitNeeding({ kind: "semver-range", range: "^1.2.0" }, {
+      answers: {
+        "cinatra-extension-get": { name: "@cinatra-ai/base-connector", latest_version: null },
+        "cinatra-extension-submission-list-self": { submissions: [] },
+      },
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('for the needed extension "@cinatra-ai/base-connector" no version was found that fits "^1.2.0"');
+    expect(res.stderr).toContain("Submit the needed extensions first.");
+    expect(res.submitted).toBeUndefined();
+  }, 90_000);
+
+  it("still takes --skip-dependency-check and says that it has no effect", async () => {
+    const res = await submitNeeding({ kind: "exact", version: "1.2.0" }, {}, ["--skip-dependency-check"]);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toContain("--skip-dependency-check has no effect");
+    expect(res.submitted.deps).toEqual(["@cinatra-ai/base-connector@1.2.0"]);
   }, 90_000);
 });
