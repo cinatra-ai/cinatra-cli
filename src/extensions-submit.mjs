@@ -27,21 +27,43 @@ import { callMarketplaceTool } from "./marketplace-mcp.mjs";
 
 const PAGE_SIZE = 100;
 
+// Everything in a tarball is text of its author. A name or a version is printed
+// only when it is made of these characters, so that it cannot move the cursor or
+// forge a line in the terminal.
+const SCOPED_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
+const VERSION_TEXT = /^[\w.+-]+$/;
+
+const isScopedName = (value) => typeof value === "string" && SCOPED_NAME.test(value);
+
+/** A foreign message, which can repeat text of the tarball, with its control characters spelled out. */
+function printable(error) {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
  * The needed extensions of a manifest as [name, constraint] pairs, as the
  * marketplace reads them: the required runtime and install-time entries of
  * `cinatra.dependencies`, or else every entry of the older
- * `cinatra.agentDependencies`. It names a malformed entry itself.
+ * `cinatra.agentDependencies`. A name that is not valid is refused by its place.
  */
 function neededExtensions(manifest) {
   const cinatra = manifest?.cinatra ?? {};
-  if (cinatra.dependencies === undefined) {
-    return Object.entries(cinatra.agentDependencies ?? {}).map(([name, range]) => [name, { kind: "semver-range", range }]);
-  }
-  if (!Array.isArray(cinatra.dependencies)) return [];
-  return cinatra.dependencies
-    .filter((e) => e?.requirement === "required" && ["runtime", "install-time"].includes(e.edgeType))
-    .map((e) => [e.packageName, e.versionConstraint]);
+  const older = cinatra.dependencies === undefined;
+  const entries = older
+    ? Object.entries(cinatra.agentDependencies ?? {}).map(([name, range]) => [name, { kind: "semver-range", range }])
+    : (Array.isArray(cinatra.dependencies) ? cinatra.dependencies : []).map((e) =>
+        e?.requirement === "required" && ["runtime", "install-time"].includes(e.edgeType) ? [e.packageName, e.versionConstraint] : null,
+      );
+  entries.forEach((entry, index) => {
+    if (entry && !isScopedName(entry[0])) {
+      throw new Error(
+        `This extension cannot be submitted: entry ${index + 1} of cinatra.${older ? "agentDependencies" : "dependencies"} ` +
+          'in its package.json has no valid package name such as "@namespace/name".',
+      );
+    }
+  });
+  return entries.filter(Boolean);
 }
 
 /**
@@ -141,23 +163,15 @@ export async function runExtensionsSubmit(args) {
   try {
     manifest = await pacote.manifest(`file:${tarballPath}`);
   } catch (err) {
-    throw new Error(`Could not parse the tarball's package.json: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`Could not parse the tarball's package.json: ${printable(err)}`);
   }
-  if (typeof manifest.name !== "string" || !manifest.name.startsWith("@")) {
-    throw new Error(
-      `Tarball package name "${manifest.name}" is not scoped — extensions submitted to the marketplace MUST be scoped (@namespace/name).`,
-    );
+  if (!isScopedName(manifest.name)) {
+    throw new Error("The package name in the tarball's package.json is not a valid scoped name such as \"@namespace/name\".");
   }
-  const [namespace, extensionName] = (() => {
-    const idx = manifest.name.indexOf("/");
-    if (idx < 0) {
-      throw new Error(`Tarball package name "${manifest.name}" is missing the /<extension> suffix.`);
-    }
-    return [manifest.name.slice(0, idx), manifest.name.slice(idx + 1)];
-  })();
-  const version = String(manifest.version ?? "");
-  if (!version) {
-    throw new Error("Tarball package.json is missing a `version` field.");
+  const [namespace, extensionName] = manifest.name.split("/");
+  const { version } = manifest;
+  if (typeof version !== "string" || !VERSION_TEXT.test(version)) {
+    throw new Error("The version in the tarball's package.json is not a valid version such as \"1.2.3\".");
   }
 
   // The marketplace checks the needed extensions: each one must be published or
@@ -189,6 +203,8 @@ export async function runExtensionsSubmit(args) {
     tarball_base64: tarballBase64,
     ...(description ? { description } : {}),
     ...(deps.length > 0 ? { deps } : {}),
+  }).catch((err) => {
+    throw new Error(printable(err));
   });
 
   process.stdout.write(

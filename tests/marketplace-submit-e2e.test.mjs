@@ -33,13 +33,13 @@ let workDir;
 let tarballPath;
 
 /** Build a real .tgz with npm's `package/` prefix so pacote can read it. */
-async function buildTarball(dir, dependencies) {
+async function buildTarball(dir, dependencies, packageJson = {}) {
   const pkgDir = join(dir, "package");
   await mkdir(pkgDir, { recursive: true });
   await writeFile(
     join(pkgDir, "package.json"),
-    JSON.stringify(
-      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill", dependencies } },
+    typeof packageJson === "string" ? packageJson : JSON.stringify(
+      { name: "@acme/widget", version: "1.2.3", description: "e2e fixture", cinatra: { kind: "skill", dependencies }, ...packageJson },
       null,
       2,
     ),
@@ -265,5 +265,44 @@ describe("`cinatra extensions submit` with a needed extension", () => {
     expect(res.status, res.stderr).toBe(0);
     expect(res.stderr).toContain("--skip-dependency-check has no effect");
     expect(res.submitted.deps).toEqual(["@cinatra-ai/base-connector@1.2.0"]);
+  }, 90_000);
+});
+
+describe("`cinatra extensions submit` with control characters in the tarball", () => {
+  const FORGED = "\u001b[2K\nstatus: approved";
+
+  async function submitWith(packageJson, dependencies, peerOptions) {
+    const dir = await mkdtemp(join(workDir, "control-"));
+    const tarball = await buildTarball(dir, dependencies, packageJson);
+    const peer = await startMarketplacePeer({ era: "legacyOnly", ...peerOptions });
+    try {
+      const res = await runSubmit({ MARKETPLACE_BASE_URL: peer.baseUrl, CINATRA_MARKETPLACE_VENDOR_TOKEN: "vendor-token" }, [], tarball);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).not.toContain("\u001b");
+      expect(res.stderr).not.toMatch(/^status: approved/m);
+      return { ...res, calls: peer.frames.filter((f) => f.rpcMethod === "tools/call") };
+    } finally {
+      await peer.close();
+    }
+  }
+
+  it.each([
+    ["its own name", { name: `@acme/widget${FORGED}` }, undefined, "The package name in the tarball's package.json is not a valid scoped name"],
+    ["its own name without a scope", { name: `widget${FORGED}` }, undefined, "The package name in the tarball's package.json is not a valid scoped name"],
+    ["its own version", { version: `1.2.3${FORGED}` }, undefined, "The version in the tarball's package.json is not a valid version"],
+    ["a needed extension's name", {}, `@acme/base${FORGED}`, "entry 1 of cinatra.dependencies in its package.json has no valid package name"],
+    ["broken JSON", `{"name": ${FORGED}}`, undefined, "Could not parse the tarball's package.json"],
+  ])("shows none of them from %s, and asks the marketplace nothing", async (_where, packageJson, packageName, sentence) => {
+    const res = await submitWith(packageJson, packageName && [
+      { packageName, edgeType: "runtime", requirement: "required", versionConstraint: { kind: "exact", version: "1.0.0" } },
+    ]);
+    expect(res.stderr).toContain(sentence);
+    expect(res.calls).toEqual([]);
+  }, 90_000);
+
+  it("shows none of them from a refusal of the marketplace that repeats a value", async () => {
+    const res = await submitWith({}, undefined, { isError: true, errorText: `The kind "skill${FORGED}" is not known.` });
+    expect(res.stderr).toContain('The kind "skill\\u001b[2K\\u000astatus: approved" is not known.');
   }, 90_000);
 });

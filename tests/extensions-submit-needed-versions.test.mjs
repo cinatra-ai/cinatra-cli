@@ -36,6 +36,11 @@ describe("readNeededVersions", () => {
     expect(await read([edge("^1.0.0")], marketplace([own("1.0.1", "approved")], "1.0.1"))).toEqual(["@acme/base@1.0.1"]);
   });
 
+  it("takes a lower published version before a higher one that is approved but not published yet", async () => {
+    const shop = marketplace([own("1.0.1", "approved"), own("1.0.0", "promoted")], "1.0.1");
+    expect(await read([edge("^1.0.0")], shop)).toEqual(["@acme/base@1.0.0"]);
+  });
+
   it("takes the published version of another vendor", async () => {
     expect(await read([edge("^1.0.0")], marketplace([], "1.4.0"))).toEqual(["@acme/base@1.4.0"]);
   });
@@ -67,6 +72,21 @@ describe("readNeededVersions", () => {
     expect(await readNeededVersions({ cinatra: { agentDependencies: { "@acme/base": "1.0.0" } } }, shop.ask)).toEqual(["@acme/base@1.0.0"]);
     expect(await readNeededVersions({ cinatra: {} }, shop.ask)).toEqual([]);
     expect(await readNeededVersions({}, shop.ask)).toEqual([]);
+    expect(shop.asked).toEqual([]);
+  });
+
+  // The same bad name for an exact version, a version that does not fit, and a range without a version.
+  it.each(["1.0.0", "~1.2.0", "^1.0.0"])("refuses a needed extension with a bad name by its place, for %s", async (range) => {
+    const shop = marketplace([]);
+    for (const packageName of ["@acme/base\u001b[2K", "@acme/base\nforged", "@acme/base\n", "base", "", undefined, ["@acme/base"]]) {
+      const refused = await read([edge("^1.0.0"), edge("*", { requirement: "optional" }), edge(range, { packageName })], shop).catch((e) => e);
+      expect(refused.message).toBe(
+        "This extension cannot be submitted: entry 3 of cinatra.dependencies in its package.json has no valid package name " +
+          'such as "@namespace/name".',
+      );
+    }
+    const older = await readNeededVersions({ cinatra: { agentDependencies: { "@acme/base\u001b[2K": range } } }, shop.ask).catch((e) => e);
+    expect(older.message).toContain("entry 1 of cinatra.agentDependencies");
     expect(shop.asked).toEqual([]);
   });
 
