@@ -286,6 +286,31 @@ describe("`cinatra extensions submit` with a needed extension", () => {
     expect(res.stdout).toBe(`submission_id: a${PRINTED}\ntarget:        b${PRINTED}\nstatus:        c${PRINTED}\n`);
   }, 90_000);
 
+  const answer = { submission_id: "sub_9", target_final_identity: "@acme/widget@1.2.3", status: "pending" };
+  const PLAIN = "submission_id: sub_9\ntarget:        @acme/widget@1.2.3\nstatus:        pending\n";
+
+  it("prints each notice of the answer on a line of its own, and exits as before", async () => {
+    const notices = [
+      { code: "lower_than_published", message: "Version 1.2.3 is lower than the published version 1.3.0." },
+      { code: "too_large_for_zip", message: `Nobody can download${FORGED}` },
+    ];
+    const res = await submitNeeding(exact, { toolResult: { ...answer, notices } });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toBe(
+      `${PLAIN}notice:        Version 1.2.3 is lower than the published version 1.3.0.\nnotice:        Nobody can download${PRINTED}\n`,
+    );
+  }, 90_000);
+
+  it.each([
+    ["no notices, as an older marketplace answers", {}],
+    ["an empty list", { notices: [] }],
+    ["notices of another form", { notices: [null, "text", { code: "x" }] }],
+  ])("prints what it printed before for %s", async (_what, more) => {
+    const res = await submitNeeding(exact, { toolResult: { ...answer, ...more } });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toBe(PLAIN);
+  }, 90_000);
+
   it("refuses a needed extension without a valid name by its place, before anything is asked", async () => {
     const res = await submitNeeding(exact, { packageName: `${NAME}${FORGED}` });
     expect(res.stderr).toBe("This extension cannot be submitted: needed extension number 1 in its package.json has no valid name.\n");

@@ -27,6 +27,8 @@ import { callMarketplaceTool, MarketplaceTokenError } from "./marketplace-mcp.mj
 
 const PAGE_SIZE = 100;
 const SCOPED_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
+/** The longest range the marketplace reads, in bytes. */
+const MAX_RANGE_BYTES = 1024;
 
 /** An exact version in its plain spelling; build data such as `1.2.3+build.7` belongs to it. */
 function isExactVersion(value) {
@@ -36,13 +38,18 @@ function isExactVersion(value) {
   return `${parsed.version}${build}` === value;
 }
 
+/** A version range that the marketplace accepts: what `semver` reads with pre-releases included, as the application does. */
+function isAcceptedRange(value) {
+  return typeof value === "string" && value !== "" && Buffer.byteLength(value) <= MAX_RANGE_BYTES && semver.validRange(value, { includePrerelease: true }) !== null;
+}
+
 /** The marketplace's answer to a submission, with control characters spelled out: it can repeat text of the tarball. */
 function printable(text) {
   return String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /**
- * The needed extensions of a manifest as [name, version or range] pairs, as the
+ * The needed extensions of a manifest as [name, version or range, kind] entries, as the
  * marketplace reads them: the required runtime and install-time entries of
  * `cinatra.dependencies`, or else every entry of the older
  * `cinatra.agentDependencies`. A name that is not valid is refused by its place.
@@ -55,7 +62,9 @@ function neededExtensions(manifest) {
       : (Array.isArray(dependencies) ? dependencies : []).map((e) => {
           if (e?.requirement !== "required" || !["runtime", "install-time"].includes(e.edgeType)) return null;
           const constraint = e.versionConstraint;
-          return [e.packageName, constraint?.kind === "exact" ? constraint.version : constraint?.range];
+          const kind = constraint?.kind;
+          const wanted = kind === "exact" ? constraint.version : kind === "semver-range" ? constraint.range : undefined;
+          return [e.packageName, wanted, kind];
         });
   entries.forEach((entry, index) => {
     if (entry && !(typeof entry[0] === "string" && SCOPED_NAME.test(entry[0]))) {
@@ -81,15 +90,15 @@ function neededExtensions(manifest) {
 export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
   const needed = [];
   let own;
-  for (const [name, wanted] of neededExtensions(manifest)) {
+  for (const [name, wanted, kind] of neededExtensions(manifest)) {
     if (isExactVersion(wanted)) {
       needed.push(`${name}@${wanted}`);
       continue;
     }
-    if (typeof wanted !== "string" || !/^(\*|\^\d+\.\d+\.\d+)$/.test(wanted)) {
+    if (kind === "exact" || !isAcceptedRange(wanted)) {
       throw new Error(
         `This extension cannot be submitted: the version of the needed extension "${name}" must be an exact one ` +
-          `such as "1.2.3", or a range such as "^1.2.3" or "*".`,
+          `such as "1.2.3", or a version range such as "^1.2.3", "1.x" or ">=1.2.0 <2.0.0".`,
       );
     }
     let latest;
@@ -109,7 +118,7 @@ export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
     const version = highest(published) ?? highest(versions("pending", "approved"));
     if (!version) {
       throw new Error(
-        `This extension cannot be submitted: for the needed extension "${name}" no version was found that fits "${wanted}" ` +
+        `This extension cannot be submitted: for the needed extension "${name}" no version was found that fits "${printable(wanted)}" ` +
           "and is published or waits for approval. Submit the needed extensions first. " +
           "If another vendor submitted it, name the exact version.",
       );
@@ -213,10 +222,14 @@ export async function runExtensionsSubmit(args) {
     throw new Error(printable(err instanceof Error ? err.message : err));
   });
 
+  // Notices refuse nothing; an older marketplace sends none.
+  const notices = (Array.isArray(result.notices) ? result.notices : []).filter((n) => typeof n?.message === "string");
+
   process.stdout.write(
     `submission_id: ${printable(result.submission_id)}\n` +
       `target:        ${printable(result.target_final_identity)}\n` +
       `status:        ${printable(result.status)}\n` +
-      (result.idempotent_replay ? "(idempotent replay — same digest was already pending)\n" : ""),
+      (result.idempotent_replay ? "(idempotent replay — same digest was already pending)\n" : "") +
+      notices.map((n) => `notice:        ${printable(n.message)}\n`).join(""),
   );
 }

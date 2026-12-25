@@ -6,6 +6,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`cinatra extensions submit` accepts the version ranges of a needed
+  extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or
+  `>=1.2.0 <2.0.0`, and prints the notices of the marketplace's answer, one line
+  each. A notice does not change the exit code.
+
 ### Added
 
 - **A development install and a preview now start with the email safety switch
