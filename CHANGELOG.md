@@ -325,6 +325,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **A scaffolded agent names no model.** The agent template no longer writes a
+  fixed provider and model, so a new agent follows the default of the instance.
+  A step that needs a certain model or capability declares it.
 - **The shared Twenty CRM can start from the connector's own compose file.** A
   development install built the stack from the product checkout's compose file
   only. It now reads `cinatra/dev/services/compose.yml` of the checkout's
