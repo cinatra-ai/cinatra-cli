@@ -96,21 +96,31 @@ describe("readNeededVersions", () => {
   // The same list as the marketplace judges (its AppVersionRange answers as the
   // application does): each range here gets the same yes or no on both sides.
   const REFUSED = "the version of the needed extension \"@acme/base\" must be an exact one";
+  // Each with a version that fits it.
   const YES = [
-    "*", "x", "X", "1", "1.x", "1.X.X", "1.*", "1.2", "1.2.x", "^1.2.3", "^1.2", "^0", "~1.2.0", "~>1.2", "=1.2.3",
-    "= 1.2.3", " 1.2.3", "v1.2.3", ">=1.0.0", ">=1.2.0 <2.0.0", ">= 1.2.0 < 2.0.0", "1.2.3 - 2.3.4", "1.0.0 || ^2.0.0",
-    "1.0.0 || ", "^1.0.0-rc.1", "\u00a0", "\ufeff^1.2.3",
+    ["*", "1.2.3"], ["x", "1.2.3"], ["X", "1.2.3"], ["1", "1.2.3"], ["1.x", "1.2.3"], ["1.X.X", "1.2.3"], ["1.*", "1.2.3"],
+    ["1.2", "1.2.3"], ["1.2.x", "1.2.3"], ["^1.2.3", "1.4.0"], ["^1.2", "1.2.3"], ["^0", "0.4.0"], ["~1.2.0", "1.2.3"],
+    ["~>1.2", "1.2.3"], ["=1.2.3", "1.2.3"], ["= 1.2.3", "1.2.3"], [" 1.2.3", "1.2.3"], ["v1.2.3", "1.2.3"],
+    [">=1.0.0", "2.1.0"], [">=1.2.0 <2.0.0", "1.9.9"], [">= 1.2.0 < 2.0.0", "1.2.0"], ["1.2.3 - 2.3.4", "2.3.4"],
+    ["1.0.0 || ^2.0.0", "2.1.0"], ["1.0.0 || ", "3.0.0"], ["^1.0.0-rc.1", "1.0.0"], ["\u00a0", "1.2.3"], ["\ufeff^1.2.3", "1.2.3"],
   ];
   const NO = [
     "", "==1.2.3", "01.2.3", "1.2.3-01", "1.2.3.4", "1.2.3 -", "^", ">=1.2.0,<2.0.0", "latest", "not a range", "workspace:*",
     "file:../base", "\u0000*", "1.0.0 ||\u0000", "\u0085^1.2.3", "\u200b^1.2.3", `${"1.0.0 || ".repeat(113)}1.0.0 || 1.0.0`,
   ];
-  // Every range the marketplace takes gets past the check; the lookup then decides.
-  const outcome = (range) =>
-    read([edge(range)], marketplace([own("1.2.3", "promoted")])).then(() => "taken", (e) => (e.message.includes(REFUSED) ? "refused" : "taken"));
+  it.each(YES)("takes the range %j and names the version that fits it", async (range, version) => {
+    expect(await read([edge(range)], marketplace([own(version, "promoted")]))).toEqual([`@acme/base@${version}`]);
+  });
 
-  it.each(YES)("takes the range %j", async (range) => {
-    expect(await outcome(range)).toBe("taken");
+  it.each(["^9.0.0", ">=3.0.0 <4.0.0", "~0.9.0", "2.x || 4.x"])("takes the range %j and says when no version fits", async (range) => {
+    const shop = marketplace([own("1.2.3", "promoted"), own("5.0.0", "pending")]);
+    await expect(read([edge(range)], shop)).rejects.toThrow(
+      new Error(
+        `This extension cannot be submitted: for the needed extension "@acme/base" no version was found that fits "${range}" ` +
+          "and is published or waits for approval. Submit the needed extensions first. " +
+          "If another vendor submitted it, name the exact version.",
+      ),
+    );
   });
 
   it.each(NO)("refuses the range %j by the name of the extension", async (range) => {
