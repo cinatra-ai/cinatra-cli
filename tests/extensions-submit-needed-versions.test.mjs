@@ -88,7 +88,47 @@ describe("readNeededVersions", () => {
     expect(await read([edge(version)])).toEqual([`@acme/base@${version}`]);
   });
 
-  it.each(["~1.2.0", ">=1.0.0", "^1.2", "1.2", "=1.2.3", " 1.2.3", ""])("refuses the range %j by the name of the extension", async (range) => {
-    await expect(read([edge(range)])).rejects.toThrow('the version of the needed extension "@acme/base" must be an exact one');
+  it.each(["1.x", ">=1.2.0 <2.0.0"])("chooses the highest version that fits %j", async (range) => {
+    const shop = marketplace([own("1.1.0", "promoted"), own("1.3.0", "promoted"), own("2.0.0", "promoted")]);
+    expect(await read([edge(range)], shop)).toEqual(["@acme/base@1.3.0"]);
+  });
+
+  // The same list as the marketplace judges (its AppVersionRange answers as the
+  // application does): each range here gets the same yes or no on both sides.
+  const REFUSED = "the version of the needed extension \"@acme/base\" must be an exact one";
+  const YES = [
+    "*", "x", "X", "1", "1.x", "1.X.X", "1.*", "1.2", "1.2.x", "^1.2.3", "^1.2", "^0", "~1.2.0", "~>1.2", "=1.2.3",
+    "= 1.2.3", " 1.2.3", "v1.2.3", ">=1.0.0", ">=1.2.0 <2.0.0", ">= 1.2.0 < 2.0.0", "1.2.3 - 2.3.4", "1.0.0 || ^2.0.0",
+    "1.0.0 || ", "^1.0.0-rc.1", "\u00a0", "\ufeff^1.2.3",
+  ];
+  const NO = [
+    "", "==1.2.3", "01.2.3", "1.2.3-01", "1.2.3.4", "1.2.3 -", "^", ">=1.2.0,<2.0.0", "latest", "not a range", "workspace:*",
+    "file:../base", "\u0000*", "1.0.0 ||\u0000", "\u0085^1.2.3", "\u200b^1.2.3", `${"1.0.0 || ".repeat(113)}1.0.0 || 1.0.0`,
+  ];
+  // Every range the marketplace takes gets past the check; the lookup then decides.
+  const outcome = (range) =>
+    read([edge(range)], marketplace([own("1.2.3", "promoted")])).then(() => "taken", (e) => (e.message.includes(REFUSED) ? "refused" : "taken"));
+
+  it.each(YES)("takes the range %j", async (range) => {
+    expect(await outcome(range)).toBe("taken");
+  });
+
+  it.each(NO)("refuses the range %j by the name of the extension", async (range) => {
+    await expect(read([edge(range)])).rejects.toThrow(REFUSED);
+  });
+
+  it("refuses what the marketplace never installs: a range given as an exact version, and another kind", async () => {
+    for (const versionConstraint of [
+      { kind: "exact", version: "1.x" },
+      { kind: "exact", version: "^1.0.0" },
+      { kind: "git-ref", ref: "main" },
+      { kind: "git-ref", range: "1.x" },
+    ]) {
+      await expect(read([edge("", { versionConstraint })])).rejects.toThrow(REFUSED);
+    }
+  });
+
+  it("spells out control characters of a range it repeats", async () => {
+    await expect(read([edge(">=3.0.0\t<4")])).rejects.toThrow('no version was found that fits ">=3.0.0\\u0009<4"');
   });
 });
