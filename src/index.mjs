@@ -830,7 +830,9 @@ Commands:
                     namespace + extension name + version; computes sha256 +
                     size; base64-encodes; calls extension_submit_for_review
                     on the marketplace. Requires MARKETPLACE_INSTANCE_TOKEN
-                    in the shell env.
+                    in the shell env. Submit the extensions it needs first:
+                    each one must be published or waiting for approval, and
+                    a person approves the needed ones first.
                     <tarball.tgz>     Path to the built .tgz.
                     --description     Optional short description recorded on
                                       the submission row.
