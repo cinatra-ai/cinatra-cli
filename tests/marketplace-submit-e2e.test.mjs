@@ -19,6 +19,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -192,6 +193,128 @@ describe("`cinatra extensions submit` — real command against a real MCP peer",
       expect(peer.frames, "no frames may reach the peer").toHaveLength(0);
     } finally {
       await peer.close();
+    }
+  }, 90_000);
+});
+
+/**
+ * A loopback stand-in for the instance route `POST /api/cli/extensions/submit`
+ * (cinatra#6600): it records each request and answers as the instance does
+ * after it submitted with its own stored marketplace login.
+ */
+async function startInstanceStub(more = {}) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8").on("data", (d) => (body += d));
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          submission_id: "sub_via_instance",
+          target_final_identity: "@acme/widget@1.2.3",
+          status: "pending",
+          idempotent_replay: false,
+          ...more,
+        }),
+      );
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    appUrl: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
+describe("`cinatra extensions submit` through an attached instance (cinatra#6600)", () => {
+  it("without a marketplace token in the shell, --app-url submits through the instance, which uses its stored login", async () => {
+    const instance = await startInstanceStub();
+    const peer = await startMarketplacePeer({ era: "legacyOnly" });
+    try {
+      const res = await runSubmit(
+        {
+          MARKETPLACE_BASE_URL: peer.baseUrl,
+          CINATRA_MARKETPLACE_VENDOR_TOKEN: "",
+          MARKETPLACE_INSTANCE_TOKEN: "",
+        },
+        ["--app-url", instance.appUrl, "--description", "via the instance"],
+      );
+      expect(res.status, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain("submission_id: sub_via_instance");
+      expect(res.stdout).toContain("status:        pending");
+
+      expect(instance.requests).toHaveLength(1);
+      const [req] = instance.requests;
+      expect(req.method).toBe("POST");
+      expect(req.url).toBe("/api/cli/extensions/submit");
+      // Loopback: the instance's dev-admin bypass authorizes; no marketplace
+      // credential travels from the CLI.
+      expect(req.headers.authorization).toBeUndefined();
+      const sent = JSON.parse(req.body);
+      expect(sent).toMatchObject({
+        namespace: "@acme",
+        extension_name: "widget",
+        version: "1.2.3",
+        description: "via the instance",
+      });
+      expect(sent.artifact_digest_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(sent.artifact_size_bytes).toBeGreaterThan(0);
+      expect(typeof sent.tarball_base64).toBe("string");
+      // The marketplace was not called by the CLI itself.
+      expect(peer.frames).toHaveLength(0);
+    } finally {
+      await peer.close();
+      await instance.close();
+    }
+  }, 90_000);
+
+  async function submitNeedingThroughInstance(versionConstraint) {
+    const dir = await mkdtemp(join(workDir, "instance-needs-"));
+    const tarball = await buildTarball(dir, [
+      { packageName: "@cinatra-ai/base-connector", edgeType: "runtime", requirement: "required", versionConstraint },
+    ]);
+    const instance = await startInstanceStub({ notices: [{ message: "A notice\nof the marketplace." }] });
+    try {
+      const env = { CINATRA_MARKETPLACE_VENDOR_TOKEN: "", MARKETPLACE_INSTANCE_TOKEN: "" };
+      return { ...(await runSubmit(env, ["--app-url", instance.appUrl], tarball)), requests: instance.requests };
+    } finally {
+      await instance.close();
+    }
+  }
+
+  it("sends the needed versions to the instance and prints the notices of its answer", async () => {
+    const res = await submitNeedingThroughInstance({ kind: "exact", version: "1.2.0" });
+    expect(res.status, res.stderr).toBe(0);
+    expect(JSON.parse(res.requests[0].body).deps).toEqual(["@cinatra-ai/base-connector@1.2.0"]);
+    expect(res.stdout).toContain("notice:        A notice\\u000aof the marketplace.\n");
+  }, 90_000);
+
+  it("refuses a version range through the instance, which the CLI cannot look up, and sends nothing", async () => {
+    const res = await submitNeedingThroughInstance({ kind: "semver-range", range: "^1.2.0" });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("name an exact version of each one in package.json");
+    expect(res.requests).toHaveLength(0);
+  }, 90_000);
+
+  // red-first-pin: a marketplace token in the shell still takes precedence over --app-url
+  it("a marketplace token in the shell still takes precedence over --app-url", async () => {
+    const instance = await startInstanceStub();
+    const peer = await startMarketplacePeer({ era: "legacyOnly" });
+    try {
+      const res = await runSubmit(
+        { MARKETPLACE_BASE_URL: peer.baseUrl, CINATRA_MARKETPLACE_VENDOR_TOKEN: "vendor-token-4" },
+        ["--app-url", instance.appUrl],
+      );
+      expect(res.status, `stdout: ${res.stdout}\nstderr: ${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain("submission_id: sub_123");
+      const call = peer.frames.find((f) => f.rpcMethod === "tools/call");
+      expect(call.requestHeaders.authorization).toBe("Bearer vendor-token-4");
+      expect(instance.requests).toHaveLength(0);
+    } finally {
+      await peer.close();
+      await instance.close();
     }
   }, 90_000);
 });

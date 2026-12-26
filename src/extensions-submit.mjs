@@ -11,6 +11,14 @@
 //      verifies digest + size and the needed versions, stages the tarball into
 //      the hidden scope, and records a `pending` submission.
 //
+// Credential (cinatra#6600): a marketplace token in the shell environment
+// (`CINATRA_MARKETPLACE_VENDOR_TOKEN`, then `MARKETPLACE_INSTANCE_TOKEN`) takes
+// precedence and submits directly. Without one, `--app-url <instance>` or
+// `--profile <name>` submits THROUGH that instance
+// (`POST /api/cli/extensions/submit`): the instance sends the submission with
+// its own marketplace login (an env token on the instance, else the stored
+// login of an attached instance). The login never leaves the instance.
+//
 // Vendor surface intentionally minimal: no flags for `--namespace` etc. The
 // tarball's own `package.json` is the source of truth — that matches the
 // invariant we want to enforce at promotion time (reviewed bytes == installed
@@ -138,24 +146,120 @@ async function readOwnSubmissions(ask) {
   }
 }
 
+const USAGE =
+  "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"] " +
+  "[--app-url <url>|--profile <name>]";
+
+/** The instance route that submits with the instance's own marketplace login. */
+export const INSTANCE_SUBMIT_PATH = "/api/cli/extensions/submit";
+
+const VALUE_FLAGS = ["--description", "--app-url", "--profile"];
+
+/**
+ * Parse the args AFTER `cinatra extensions submit`. A value flag takes the next
+ * arg (or `--flag=value`), so its value is never read as the tarball path.
+ *
+ * @param {string[]} args
+ * @returns {{ tarballPathArg: string|undefined, description: string|undefined,
+ *   appUrl: string|undefined, profile: string|undefined }}
+ */
+export function parseSubmitArgs(args) {
+  const values = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const flag = VALUE_FLAGS.find((f) => a === f || a.startsWith(`${f}=`));
+    if (flag) {
+      const v = a === flag ? args[++i] : a.slice(flag.length + 1);
+      // An empty `--description ""` stays allowed: it is omitted, as before.
+      const emptyAllowed = flag === "--description" && v === "";
+      if (v === undefined || (v === "" && !emptyAllowed) || (a === flag && v.startsWith("--"))) {
+        throw new Error(`Missing value for ${flag}.\n${USAGE}`);
+      }
+      values[flag] = v;
+      continue;
+    }
+    if (!a.startsWith("--")) positional.push(a);
+  }
+  return {
+    tarballPathArg: positional[0],
+    description: values["--description"],
+    appUrl: values["--app-url"],
+    profile: values["--profile"],
+  };
+}
+
+/**
+ * What the progress message names for the instance: the origin of `--app-url`
+ * only, never its user info, path or query (they may carry a secret), or the
+ * profile name.
+ */
+export function describeSubmitTarget({ appUrl, profile }) {
+  if (appUrl) {
+    try {
+      const origin = new URL(appUrl).origin;
+      return origin && origin !== "null" ? `the instance ${origin}` : "the instance of --app-url";
+    } catch {
+      return "the instance of --app-url";
+    }
+  }
+  return `the instance of profile ${profile}`;
+}
+
+/** The marketplace token in the shell environment, or undefined (blank = unset). */
+function shellMarketplaceToken() {
+  for (const key of ["CINATRA_MARKETPLACE_VENDOR_TOKEN", "MARKETPLACE_INSTANCE_TOKEN"]) {
+    const v = process.env[key]?.trim();
+    if (v) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Submit through the instance: it sends the submission to the marketplace with
+ * its own marketplace login. Lazy import so the direct path never loads the
+ * OAuth client.
+ */
+async function submitThroughInstance(submission, { appUrl, profile }) {
+  const { cliApiPostJson } = await import("./login.mjs");
+  return await cliApiPostJson(INSTANCE_SUBMIT_PATH, submission, { appUrl, profile });
+}
+
+/** Through an instance the CLI holds no marketplace login, so it cannot look up which versions there are. */
+async function refuseLookup() {
+  throw new MarketplaceTokenError(
+    "Submitting through an instance cannot look up the versions of needed extensions: name an exact version " +
+      "of each one in package.json, or export a marketplace token to submit directly.",
+  );
+}
+
 /**
  * @param {string[]} args  the args AFTER `cinatra extensions submit`
  */
 export async function runExtensionsSubmit(args) {
-  const positional = args.filter((a) => !a.startsWith("--"));
-  const tarballPathArg = positional[0];
+  const { tarballPathArg, description, appUrl, profile } = parseSubmitArgs(args);
   if (!tarballPathArg) {
-    throw new Error(
-      "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"]",
-    );
+    throw new Error(USAGE);
   }
   const tarballPath = resolvePath(process.cwd(), tarballPathArg);
 
-  const descriptionFlagIndex = args.indexOf("--description");
-  const description =
-    descriptionFlagIndex >= 0 && descriptionFlagIndex + 1 < args.length
-      ? args[descriptionFlagIndex + 1]
-      : undefined;
+  // Decide the road before any work: a shell token wins (direct submit); else a
+  // selected instance submits with its stored login; else nothing can submit.
+  const shellToken = shellMarketplaceToken();
+  const throughInstance = !shellToken && Boolean(appUrl || profile);
+  if (!shellToken && !throughInstance) {
+    throw new Error(
+      "No marketplace token set. Pass --app-url <instance> or --profile <name> to submit through " +
+        "an attached instance with its stored marketplace login, or export " +
+        "CINATRA_MARKETPLACE_VENDOR_TOKEN (CI vendor token) or MARKETPLACE_INSTANCE_TOKEN (local).",
+    );
+  }
+  if (shellToken && (appUrl || profile)) {
+    process.stderr.write(
+      "A marketplace token is set in the shell environment; it takes precedence, so the " +
+        "submission goes directly to the marketplace, not through the instance.\n",
+    );
+  }
 
   // Read tarball bytes from disk (the marketplace caps at 50 MiB — let the
   // server reject oversize rather than duplicating the constant here).
@@ -195,7 +299,11 @@ export async function runExtensionsSubmit(args) {
   // The marketplace checks the needed extensions: each one must be published or
   // waiting for approval, and its refusal names every one that is neither. It
   // wants them as exact versions beside the tarball.
-  const deps = await readNeededVersions(manifest);
+  // A lookup calls the marketplace from here, so it needs a token in the shell.
+  const deps = await readNeededVersions(
+    manifest,
+    throughInstance ? refuseLookup : (ability, args) => callMarketplaceTool(ability, args, { token: shellToken }),
+  );
   if (deps.length > 0) {
     process.stderr.write(`Needed extensions: ${deps.join(", ")}\n`);
   }
@@ -206,10 +314,12 @@ export async function runExtensionsSubmit(args) {
   const tarballBase64 = tarballBytes.toString("base64");
 
   process.stderr.write(
-    `Submitting ${manifest.name}@${version} (${artifactSizeBytes.toLocaleString()} bytes) to the Cinatra Marketplace…\n`,
+    `Submitting ${manifest.name}@${version} (${artifactSizeBytes.toLocaleString()} bytes) to the Cinatra Marketplace` +
+      (throughInstance ? ` through ${describeSubmitTarget({ appUrl, profile })}` : "") +
+      "…\n",
   );
 
-  const result = await callMarketplaceTool("extension_submit_for_review", {
+  const submission = {
     namespace,
     extension_name: extensionName,
     version,
@@ -218,7 +328,11 @@ export async function runExtensionsSubmit(args) {
     tarball_base64: tarballBase64,
     ...(description ? { description } : {}),
     ...(deps.length > 0 ? { deps } : {}),
-  }).catch((err) => {
+  };
+  const result = await (throughInstance
+    ? submitThroughInstance(submission, { appUrl, profile })
+    : callMarketplaceTool("extension_submit_for_review", submission, { token: shellToken })
+  ).catch((err) => {
     throw new Error(printable(err instanceof Error ? err.message : err));
   });
 

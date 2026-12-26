@@ -13,6 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `>=1.2.0 <2.0.0`, and prints the notices of the marketplace's answer, one line
   each. A notice does not change the exit code.
 
+- **Without a marketplace token in the shell, `cinatra extensions submit` with
+  `--app-url` or `--profile` submits through that instance**, which uses its own
+  stored marketplace login. A token in the shell takes precedence. Through an
+  instance, each needed extension must be named with an exact version.
+
 ### Added
 
 - **A development install and a preview now start with the email safety switch

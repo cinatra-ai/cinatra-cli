@@ -611,6 +611,7 @@ Usage:
   cinatra extensions purge <packageName> --confirm <packageName> --digest <d>
                           [--reason <r>] [--app-url <url>] --yes
   cinatra extensions submit <tarball.tgz> [--description "<text>"]
+                          [--app-url <url>|--profile <name>]
   cinatra extensions reconcile [--plan|--apply] (--app-url <url>|--profile <name>)
                           [--json] [--plan-digest <digest>]
   cinatra extensions list [--json]
@@ -829,13 +830,18 @@ Commands:
                     for review. Reads the tarball's package.json to derive
                     namespace + extension name + version; computes sha256 +
                     size; base64-encodes; calls extension_submit_for_review
-                    on the marketplace. Requires MARKETPLACE_INSTANCE_TOKEN
-                    in the shell env. Submit the extensions it needs first:
+                    on the marketplace. With a marketplace token in the
+                    shell env (CINATRA_MARKETPLACE_VENDOR_TOKEN or
+                    MARKETPLACE_INSTANCE_TOKEN) it submits directly; without
+                    one, --app-url or --profile submits through that instance
+                    with its stored login. Submit the extensions it needs first:
                     each one must be published or waiting for approval, and
                     a person approves the needed ones first.
                     <tarball.tgz>     Path to the built .tgz.
                     --description     Optional short description recorded on
                                       the submission row.
+                    --app-url <url>   Instance to submit through (or --profile).
+                    --profile <name>  Named saved login profile.
 
   extensions reconcile
                     Plan (default; dry-run) or apply the NON-REQUIRED extension
