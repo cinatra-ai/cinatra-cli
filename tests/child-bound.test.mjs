@@ -1312,6 +1312,102 @@ setInterval(() => {}, 1000);`;
   }, 60_000);
 });
 
+describe("child-bound: class caller-gone-at-exit while a worker is left on no pipe", () => {
+  function leaveWorker(file) {
+    return `const worker = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+worker.unref();
+require('fs').writeFileSync(${JSON.stringify(file)}, String(worker.pid));`;
+  }
+
+  for (const signal of ["SIGKILL", "SIGHUP"]) {
+    const target = signal === "SIGKILL" ? "caller" : "watchdog";
+    it(`${signal} of the ${target} after the command is reaped ends the worker (3 tries)`, async () => {
+      let counted = 0;
+      for (let attempt = 0; attempt < 10 && counted < 3; attempt += 1) {
+        const pidFile = pidPath("reaped-command");
+        const watchdogFile = pidPath("waiting-watchdog");
+        const workerFile = pidPath("remaining-worker");
+        const body = `process.on('SIGUSR2', () => process.exit(0));
+require('fs').writeFileSync(${JSON.stringify(watchdogFile)}, String(process.ppid));
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+${leaveWorker(workerFile)}
+setInterval(() => {}, 1000);`;
+        const caller = spawn(NODE, ["--input-type=module", "-e", boundedCaller(["-e", body])], { stdio: "ignore", detached: true });
+        try {
+          await waitFor(() => readPid(workerFile) > 0, 15_000);
+          const pid = readPid(pidFile);
+          const recipient = signal === "SIGKILL" ? caller.pid : readPid(watchdogFile);
+          expect(isAlive(readPid(workerFile))).toBe(true);
+          expect(pid).toBeGreaterThan(1);
+          expect(recipient).toBeGreaterThan(1);
+          const start = performance.now();
+          process.kill(pid, "SIGUSR2");
+          while (isAlive(pid) && performance.now() - start < 150) pause(2);
+          if (isAlive(pid)) continue;
+          // Give a watchdog that checks only once time to leave.
+          if (signal === "SIGKILL") pause(30);
+          try {
+            process.kill(recipient, signal);
+          } catch (err) {
+            if (err.code === "ESRCH" && performance.now() - start >= 150) continue;
+            throw err;
+          }
+          if (performance.now() - start >= 150) continue;
+          expectGone(workerFile);
+          counted += 1;
+        } finally {
+          const group = readPid(pidFile);
+          if (group > 1) killGroupIfAlive(group);
+          killIfAlive(workerFile);
+          killGroupIfAlive(caller.pid);
+        }
+      }
+      expect(counted).toBe(3);
+    }, 60_000);
+  }
+
+  for (const signal of [null, "SIGTERM"]) {
+    it(`a living caller gets ${signal ?? "status 3"} and its worker survives`, async () => {
+      const { spawnBounded } = await loadLeaf();
+      const workerFile = pidPath("surviving-worker");
+      const body = leaveWorker(workerFile) + (signal ? "process.kill(process.pid, 'SIGTERM');" : "process.exit(3);");
+      try {
+        const r = spawnBounded(spawnSync, NODE, ["-e", body], {}, 15_000);
+        expect(r.error ?? null).toBeNull();
+        expect(r.status).toBe(signal ? null : 3);
+        expect(r.signal).toBe(signal);
+        expect(isAlive(readPid(workerFile))).toBe(true);
+      } finally {
+        killIfAlive(workerFile);
+      }
+    }, 30_000);
+  }
+
+  it("only a command that leaves a worker pays the extra wait", async () => {
+    const { spawnBounded } = await loadLeaf();
+    const empty = [];
+    const occupied = [];
+    for (let i = 0; i < 5; i += 1) {
+      for (const times of [empty, occupied]) {
+        const workerFile = pidPath("timed-worker");
+        const body = `if (process.argv[1] === 'yes') { ${leaveWorker(workerFile)} } process.exit(0);`;
+        const args = ["-e", body, times === occupied ? "yes" : "no"];
+        try {
+          const start = performance.now();
+          const r = spawnBounded(spawnSync, NODE, args, {}, 15_000);
+          times.push(performance.now() - start);
+          expect(r.status).toBe(0);
+          if (times === occupied) expect(isAlive(readPid(workerFile))).toBe(true);
+        } finally {
+          killIfAlive(workerFile);
+        }
+      }
+    }
+    const median = (times) => times.sort((a, b) => a - b)[2];
+    expect(median(occupied) - median(empty)).toBeGreaterThanOrEqual(125);
+  }, 30_000);
+});
+
 describe("child-bound: class watchdog-note a result is the command's only when the watchdog says so", () => {
   it("a watchdog that ends without its note is the error ENOWATCHDOGNOTE, never a status (here: it cannot start an empty command name)", async () => {
     const cb = await loadLeaf();

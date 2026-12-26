@@ -10,13 +10,14 @@
 // a caller that is gone ends nothing, and the command has the bound plus 1 s
 // to end). It SIGKILLs the group too when the caller is gone: its parent is
 // not the caller pid it was given, checked before the command starts, every
-// 100 ms after, and at the command's exit. A Ctrl-Z of the caller's job is
+// 100 ms after, and at the command's exit, then every 5 ms for up to 250 ms
+// if a worker remains in the detached group. A Ctrl-Z of the caller's job is
 // passed on as SIGTSTP, then SIGSTOP of the group and of this process 500 ms
 // later; a SIGCONT is passed on too.
 // A stdout or stderr that is a pipe is relayed through this process, so it
 // leaves when the command has exited and those pipes are closed, as spawnSync
 // waits: a descendant that holds them keeps it here, guarding the group, and
-// one that holds none of them (a background worker) does not. When the
+// one that holds none of them costs at most the extra 250 ms. When the
 // caller's end is closed, the relay closes the command's end, as the caller's
 // exit would. Any other stdio is passed on as it is. Fd 3 gets one JSON note:
 // the command's pid, or why it did not start. When a stdio of this process is
@@ -115,13 +116,43 @@ group = child.pid ?? 0;
 if (group) note({ pid: group });
 let open = relayed.length;
 let exit = null;
-const leave = () => {
-  if (exit === null || open > 0) return;
-  clearInterval(callerWatch);
-  // The caller died since the last check: what the command left ends too.
-  if (!onTerminal && callerGone()) killGroup();
+// After SIGKILL the caller can still be our parent. On Linux the change took
+// 2.8 ms median, 10 ms max for a small caller (19 ms max on 2 CPUs shared
+// with 2 busy loops), 27 ms max at 300 MB, 61 ms median and 96 ms max at 1000 MB.
+const CALLER_GRACE_MS = 250;
+const groupHasMembers = () => {
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch (err) {
+    return err.code !== "ESRCH";
+  }
+};
+const finish = () => {
   if (exit.signal) leaveBy(exit.signal);
   else process.exit(exit.code ?? 1);
+};
+let leaving = false;
+const leave = () => {
+  if (leaving || exit === null || open > 0) return;
+  leaving = true;
+  clearInterval(callerWatch);
+  if (onTerminal) return finish();
+  if (callerGone()) {
+    killGroup();
+    return finish();
+  }
+  if (!groupHasMembers()) return finish();
+  // The caller is blocked in spawnSync waiting for us. If it goes away
+  // while we re-read its pid, it was ended while it waited.
+  const until = performance.now() + CALLER_GRACE_MS;
+  const check = () => {
+    const remaining = until - performance.now();
+    if (callerGone()) killGroup();
+    else if (remaining > 0) return setTimeout(check, Math.min(5, remaining));
+    finish();
+  };
+  setTimeout(check, 5);
 };
 for (const fd of relayed) {
   const from = child.stdio[fd];

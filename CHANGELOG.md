@@ -455,6 +455,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A bounded command that exits just as its waiting caller is being ended
+  no longer leaves its background processes running.** A command that leaves
+  a live background process in its group now returns up to 250 ms later.
+
 - **`cinatra extensions submit` accepts a needed extension that still waits for
   approval.** The command asked the package registry itself and refused every
   package whose needed extension was not published yet. The marketplace decides
