@@ -13,6 +13,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   A rejection shows no reason; it stands on the marketplace. The command exits
   with 3 when the answer states that the marketplace rejected a submission, 4
   when nothing arrived there, and 1 for a refusal that states no status.
+  Through an instance, a refusal for which the instance states a status, a date
+  or a link is printed with them under the instance's sentence.
 
 - **`cinatra extensions submit` accepts the version ranges of a needed
   extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or
