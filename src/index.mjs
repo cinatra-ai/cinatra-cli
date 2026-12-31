@@ -839,8 +839,9 @@ Commands:
                     a person approves the needed ones first.
                     Prints version, status, date and link; the reason of a
                     rejection stands on the marketplace. Exit code: 0 received,
-                    3 not accepted, 4 nothing arrived at the marketplace,
-                    1 anything else.
+                    3 the answer states that it was rejected, 4 nothing
+                    arrived at the marketplace, 1 anything else, also a
+                    refusal that states no status.
                     <tarball.tgz>     Path to the built .tgz.
                     --description     Optional short description recorded on
                                       the submission row.
