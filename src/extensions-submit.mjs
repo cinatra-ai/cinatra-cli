@@ -78,11 +78,23 @@ const STATUS_WORDS = {
 
 const statusWord = (state) => (typeof state === "string" && Object.hasOwn(STATUS_WORDS, state) ? STATUS_WORDS[state] : null);
 
-/** The day of a date of the marketplace as `YYYY-MM-DD`, or null when it is none. */
+/** A date, or a time with or without a zone. */
+const DATE_OR_TIME = /^(\d{4}-\d{2}-\d{2})(?:[ T]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
+
+/**
+ * The UTC day of a date or time of the marketplace as `YYYY-MM-DD`, or null when
+ * it is none. A time without a zone is UTC.
+ */
 function dayOf(since) {
-  const day = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})(?:[ T][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(since)?.[1] : undefined;
-  const date = new Date(`${day}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day) ? day : null;
+  const parts = typeof since === "string" ? DATE_OR_TIME.exec(since) : null;
+  if (!parts) return null;
+  const [, day, time = "00:00", zone = "Z"] = parts;
+  // The parser moves a day that does not exist to another one.
+  const written = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(written.getTime()) || !written.toISOString().startsWith(day)) return null;
+  const moment = new Date(`${day}T${time}${zone.replace(/^([+-]\d{2}):?/, "$1:")}`).toISOString();
+  // An offset can move the first or last day of the years out of the four digits.
+  return /^\d{4}-/.test(moment) ? moment.slice(0, 10) : null;
 }
 
 /** The link, only when it is an https address on the configured marketplace. */

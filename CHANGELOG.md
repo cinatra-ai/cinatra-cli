@@ -17,6 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   or a link is printed with them under the instance's sentence, and one for which
   it states that the marketplace cannot be reached or that the package is too
   large is printed as "Not submitted".
+  The date is the day in UTC, also for a time that states another offset; what
+  is no time is left out.
 
 - **`cinatra extensions submit` accepts the version ranges of a needed
   extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or
