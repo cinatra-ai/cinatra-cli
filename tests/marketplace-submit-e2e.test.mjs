@@ -683,14 +683,14 @@ describe("`cinatra extensions submit` says the status, the date and the link", (
    * Run the command through an instance that answers `status` with `body`, once as text and once with `--json`.
    * The link of the marketplace is https on the host that the command has configured.
    */
-  async function throughInstance(status, body) {
+  async function throughInstance(status, body, zone = "Asia/Tokyo") {
     const server = createServer((req, res) =>
       req.resume().on("end", () => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body))),
     );
     await new Promise((r) => server.listen(0, "localhost", r));
     try {
       // A time zone far from UTC: the printed day stays the UTC day of the marketplace's time.
-      const env = { MARKETPLACE_BASE_URL: "http://market.localhost:9", TZ: "Asia/Tokyo", ...NO_TOKEN };
+      const env = { MARKETPLACE_BASE_URL: "http://market.localhost:9", TZ: zone, ...NO_TOKEN };
       const args = ["--app-url", `http://localhost:${server.address().port}`];
       return { text: await runSubmit(env, args), json: await runSubmit(env, [...args, "--json"]) };
     } finally {
@@ -743,6 +743,68 @@ describe("`cinatra extensions submit` says the status, the date and the link", (
     expect([text.status, json.status]).toEqual([1, 1]);
     expect([text.stdout, json.stdout]).toEqual(["", ""]);
     expect(text.stderr).toContain(SAID);
+  }, 90_000);
+
+  it.each([
+    ["marketplace-unreachable", 502, UNREACHABLE],
+    ["marketplace-too-large", 413, TOO_LARGE],
+    ["marketplace-too-large", 502, TOO_LARGE],
+  ])("prints \"Not submitted\" for the code %s of the instance with HTTP %s, and exits 4", async (code, status, sentence) => {
+    const days = [today()];
+    const { text, json } = await throughInstance(status, { error: "The marketplace submit failed.", code });
+    days.push(today());
+    expectNotSubmitted(text, sentence, "http://market.localhost:9/", days);
+    expectNotSubmittedFields(json, sentence, "http://market.localhost:9/", days);
+  }, 90_000);
+
+  it.each([
+    ["a code it does not know", { code: "marketplace-busy" }],
+    ["a code of the object's own kind", { code: "constructor" }],
+    ["no code, as after a timeout once the package was sent", {}],
+  ])("claims nothing for a failure of the instance with %s", async (_what, part) => {
+    const { text, json } = await throughInstance(502, { error: "The marketplace submit failed.", ...part });
+    expect([text.status, json.status]).toEqual([1, 1]);
+    expect([text.stdout, json.stdout]).toEqual(["", ""]);
+    expect(text.stderr).toContain("Request failed (502 Bad Gateway): The marketplace submit failed.");
+    expect(text.stderr).not.toContain("Not submitted");
+  }, 90_000);
+
+  /** The day that the command prints for `since`, as text and as a field, run in the time zone `zone`. */
+  async function printedDay(since, zone) {
+    const { text, json } = await throughInstance(200, { ...answer, state: "submitted", since }, zone);
+    expect([text.status, json.status], text.stderr).toEqual([0, 0]);
+    return { words: /^date: +(.*)$/m.exec(text.stdout)?.[1] ?? null, field: JSON.parse(json.stdout).date };
+  }
+
+  // West and east of UTC, each shortly after and shortly before midnight: a time read
+  // or shown as local time moves the day in one of the two.
+  it.each([
+    ["America/New_York", "2026-12-27 00:30:00"],
+    ["America/New_York", "2026-12-27 23:30:00"],
+    ["Asia/Tokyo", "2026-12-27 00:30:00"],
+    ["Asia/Tokyo", "2026-12-27 23:30:00"],
+  ])("prints the UTC day in %s for %s, a time without a zone", async (zone, since) => {
+    expect(await printedDay(since, zone)).toEqual({ words: "27 December 2026", field: "2026-12-27" });
+  }, 90_000);
+
+  it.each([
+    ["2026-12-27T23:59:59-05:00", "2026-12-28", "28 December 2026"],
+    ["2026-12-28 00:30:00+09:00", "2026-12-27", "27 December 2026"],
+    ["2026-12-27T23:59:59.500Z", "2026-12-27", "27 December 2026"],
+    ["2026-12-27", "2026-12-27", "27 December 2026"],
+  ])("prints for %s its day in UTC", async (since, field, words) => {
+    expect(await printedDay(since, "America/New_York")).toEqual({ words, field });
+  }, 90_000);
+
+  it.each([
+    "2026-12-27 24:00:00",
+    "2026-12-27 10:61:00",
+    "2026-12-27 10:11:61",
+    "2026-12-27T10:11:12+25:00",
+    "2026-02-30T23:00:00-05:00",
+    "0000-01-01T00:00:00+01:00",
+  ])("prints no date for %s, which is no time", async (since) => {
+    expect(await printedDay(since, "America/New_York")).toEqual({ words: null, field: null });
   }, 90_000);
 
   it("does not say that the marketplace cannot be reached when it refuses the connection for the token", async () => {

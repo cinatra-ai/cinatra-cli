@@ -78,11 +78,23 @@ const STATUS_WORDS = {
 
 const statusWord = (state) => (typeof state === "string" && Object.hasOwn(STATUS_WORDS, state) ? STATUS_WORDS[state] : null);
 
-/** The day of a date of the marketplace as `YYYY-MM-DD`, or null when it is none. */
+/** A date, or a time with or without a zone. */
+const DATE_OR_TIME = /^(\d{4}-\d{2}-\d{2})(?:[ T]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
+
+/**
+ * The UTC day of a date or time of the marketplace as `YYYY-MM-DD`, or null when
+ * it is none. A time without a zone is UTC.
+ */
 function dayOf(since) {
-  const day = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})(?:[ T][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(since)?.[1] : undefined;
-  const date = new Date(`${day}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day) ? day : null;
+  const parts = typeof since === "string" ? DATE_OR_TIME.exec(since) : null;
+  if (!parts) return null;
+  const [, day, time = "00:00", zone = "Z"] = parts;
+  // The parser moves a day that does not exist to another one.
+  const written = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(written.getTime()) || !written.toISOString().startsWith(day)) return null;
+  const moment = new Date(`${day}T${time}${zone.replace(/^([+-]\d{2}):?/, "$1:")}`).toISOString();
+  // An offset can move the first or last day of the years out of the four digits.
+  return /^\d{4}-/.test(moment) ? moment.slice(0, 10) : null;
 }
 
 /** The link, only when it is an https address on the configured marketplace. */
@@ -154,6 +166,11 @@ function notSubmitted(json, version, why) {
 
 const UNREACHABLE = "The marketplace cannot be reached.";
 const TOO_LARGE = "The package is too large.";
+/** The instance's codes for a submission of which nothing arrived at the marketplace. */
+const NOTHING_ARRIVED = new Map([
+  ["marketplace-unreachable", UNREACHABLE],
+  ["marketplace-too-large", TOO_LARGE],
+]);
 
 /**
  * A failed call of the submission: print the outcome where one is known, else
@@ -161,13 +178,16 @@ const TOO_LARGE = "The package is too large.";
  * marketplace's text, its reason, is not shown. The marketplace sends a state
  * with a refusal only for a rejection, so no other state's text is dropped here.
  * Of an instance the text is its own sentence: it is printed, with what the
- * answer lists under it.
+ * answer lists under it. A code of the instance that says nothing arrived is
+ * printed as on the direct road.
  */
 function submitFailed(json, version, err, throughInstance) {
   const asItStands = () => new Error(printable(err instanceof Error ? err.message : err));
   // The instance's HTTP client puts the answer's status on the error too.
   if (err?.status === 413) return notSubmitted(json, version, TOO_LARGE);
   if (throughInstance) {
+    const nothingArrived = NOTHING_ARRIVED.get(err?.code);
+    if (nothingArrived) return notSubmitted(json, version, nothingArrived);
     const listing = readListing(err?.listing);
     if (Object.values(listing).every((value) => value === null)) throw asItStands();
     printOutcome(json, { message: printable(err.message), version, ...listing });
