@@ -11,8 +11,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **`cinatra extensions submit` prints the version, status, date and link of a
   submission** as far as the answer states them, and has `--json` for programs.
   A rejection shows no reason; it stands on the marketplace. The command exits
-  with 3 when the marketplace did not accept a submission and 4 when nothing
-  arrived there.
+  with 3 when the answer states that the marketplace rejected a submission, 4
+  when nothing arrived there, and 1 for a refusal that states no status.
 
 - **`cinatra extensions submit` accepts the version ranges of a needed
   extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or

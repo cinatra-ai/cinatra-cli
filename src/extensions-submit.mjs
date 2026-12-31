@@ -13,8 +13,9 @@
 //   6. Print the version, the status, the date and the link; never the reason
 //      of a rejection, which stands on the marketplace.
 //
-// Exit code: 0 the submission was received; 3 the marketplace did not accept
-// it; 4 nothing arrived there; 1 everything else.
+// Exit code: 0 the submission was received; 3 the answer states that the
+// marketplace rejected it; 4 nothing arrived there; 1 everything else, also a
+// refusal that states no status.
 //
 // Credential (cinatra#6600): a marketplace token in the shell environment
 // (`CINATRA_MARKETPLACE_VENDOR_TOKEN`, then `MARKETPLACE_INSTANCE_TOKEN`) takes
@@ -152,7 +153,8 @@ const TOO_LARGE = "The package is too large.";
 /**
  * A failed call of the submission: print the outcome where one is known, else
  * throw what can be said. A refused attempt carries its state, and then the
- * marketplace's text, its reason, is not shown.
+ * marketplace's text, its reason, is not shown. The marketplace sends a state
+ * with a refusal only for a rejection, so no other state's text is dropped here.
  */
 function submitFailed(json, version, err, throughInstance) {
   const asItStands = () => new Error(printable(err instanceof Error ? err.message : err));

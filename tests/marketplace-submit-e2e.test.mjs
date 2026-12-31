@@ -414,7 +414,7 @@ describe("`cinatra extensions submit` with a needed extension", () => {
   const answer = { submission_id: "sub_9", target_final_identity: "@acme/widget@1.2.3", status: "pending" };
   const PLAIN = `${NO_STATUS}submission_id: sub_9\ntarget:        @acme/widget@1.2.3\nversion:       1.2.3\n`;
 
-  it("prints each notice of the answer on a line of its own, and exits as before", async () => {
+  it("prints each notice of the answer on a line of its own, and exits 0", async () => {
     const notices = [
       { code: "lower_than_published", message: "Version 1.2.3 is lower than the published version 1.3.0." },
       { code: "too_large_for_zip", message: `Nobody can download${FORGED}` },
@@ -430,7 +430,7 @@ describe("`cinatra extensions submit` with a needed extension", () => {
     ["no notices, as an older marketplace answers", {}],
     ["an empty list", { notices: [] }],
     ["notices of another form", { notices: [null, "text", { code: "x" }] }],
-  ])("prints what it printed before for %s", async (_what, more) => {
+  ])("prints no notice line for %s", async (_what, more) => {
     const res = await submitNeeding(exact, { toolResult: { ...answer, ...more } });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toBe(PLAIN);
