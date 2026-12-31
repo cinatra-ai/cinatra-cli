@@ -881,6 +881,13 @@ Submit the built package to the marketplace for review:
 
     cinatra extensions submit cinatra-ai-invoice-extractor-0.1.0.tgz
 
+The command prints the version, the status, the date and the link to the page on
+the marketplace, as far as the answer states them; `--json` prints them as one
+JSON object. The reason of a rejection stands on the marketplace. It exits with 0
+when the submission was received, 3 when the marketplace did not accept it, 4
+when nothing arrived there (it cannot be reached, or the package is too large for
+its server) and 1 otherwise.
+
 If it needs other extensions, submit those first. Each needed extension must be
 published or waiting for approval; otherwise the submission is refused by name.
 

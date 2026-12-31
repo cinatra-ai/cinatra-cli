@@ -611,7 +611,7 @@ Usage:
   cinatra extensions purge <packageName> --confirm <packageName> --digest <d>
                           [--reason <r>] [--app-url <url>] --yes
   cinatra extensions submit <tarball.tgz> [--description "<text>"]
-                          [--app-url <url>|--profile <name>]
+                          [--app-url <url>|--profile <name>] [--json]
   cinatra extensions reconcile [--plan|--apply] (--app-url <url>|--profile <name>)
                           [--json] [--plan-digest <digest>]
   cinatra extensions list [--json]
@@ -837,6 +837,10 @@ Commands:
                     with its stored login. Submit the extensions it needs first:
                     each one must be published or waiting for approval, and
                     a person approves the needed ones first.
+                    Prints version, status, date and link; the reason of a
+                    rejection stands on the marketplace. Exit code: 0 received,
+                    3 not accepted, 4 nothing arrived at the marketplace,
+                    1 anything else.
                     <tarball.tgz>     Path to the built .tgz.
                     --description     Optional short description recorded on
                                       the submission row.
@@ -17483,7 +17487,8 @@ export function buildHandlers({ runSetupPhase = runSetup } = {}) {
     },
     "extensions.submit": async (rest) => {
       const { runExtensionsSubmit } = await import("./extensions-submit.mjs");
-      await runExtensionsSubmit(rest);
+      const code = await runExtensionsSubmit(rest);
+      if (code > 0) process.exitCode = code;
     },
     "extensions.reconcile": async (rest) => {
       const { runExtensionsReconcile } = await import("./extensions-reconcile.mjs");

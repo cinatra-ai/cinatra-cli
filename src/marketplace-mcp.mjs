@@ -119,6 +119,10 @@ function mcpToolName(abilityKey) {
  * close the client. Throws on tool-level errors (with the marketplace's error
  * text included).
  *
+ * A thrown error carries where it arose: `beforeCall` for one of the connection,
+ * before the tool was called, and `toolError` with `refusal` (the answer's
+ * `_meta["ai.cinatra/refusal"]`) for an answer of the tool that is an error.
+ *
  * ERROR SURFACE (cinatra#2218 CLI leg). This module classifies nothing: its own
  * four failure messages below are verbatim-preserved across the v1 -> v2 move,
  * and every other failure propagates as the client library raised it. The sole
@@ -168,11 +172,17 @@ export async function callMarketplaceTool(abilityKey, args, opts = {}) {
     { versionNegotiation: MARKETPLACE_VERSION_NEGOTIATION },
   );
   try {
-    await client.connect(transport);
+    await client.connect(transport).catch((err) => {
+      if (err && typeof err === "object") err.beforeCall = true;
+      throw err;
+    });
     const result = await client.callTool({ name: mcpToolName(abilityKey), arguments: args });
     if (result?.isError) {
       const text = extractText(result) ?? "unknown error";
-      throw new Error(`Marketplace ${abilityKey} returned an error: ${text}`);
+      throw Object.assign(new Error(`Marketplace ${abilityKey} returned an error: ${text}`), {
+        toolError: true,
+        refusal: result._meta?.["ai.cinatra/refusal"],
+      });
     }
     if (result?.structuredContent && typeof result.structuredContent === "object") {
       return result.structuredContent;

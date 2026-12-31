@@ -31,7 +31,7 @@ export const SUBMIT_TOOL = "cinatra-extension-submit-for-review";
  * NOTE the local is named `srv`, never `server` — matching the sibling repo's
  * guard against a test fixture being picked up by primitive-inventory scanners.
  */
-function buildPeer({ toolResult, isError = false, errorText = "vendor not approved", answers = {} } = {}) {
+function buildPeer({ toolResult, isError = false, errorText = "vendor not approved", errorMeta, answers = {} } = {}) {
   const srv = new McpServer({ name: "Cinatra Marketplace (test peer)", version: "0.0.1" });
   srv.registerTool(
     SUBMIT_TOOL,
@@ -42,7 +42,7 @@ function buildPeer({ toolResult, isError = false, errorText = "vendor not approv
     },
     async () => {
       if (isError) {
-        return { isError: true, content: [{ type: "text", text: errorText }] };
+        return { isError: true, content: [{ type: "text", text: errorText }], ...(errorMeta ? { _meta: { "ai.cinatra/refusal": errorMeta } } : {}) };
       }
       // A FIXED marketplace-shaped answer rather than an echo of the arguments.
       // The peer declares an empty input schema, so the server strips unknown
@@ -129,11 +129,14 @@ async function legacyOnlyPeerHandler(request, opts) {
  * @param {object}  [options.toolResult]          structuredContent to return
  * @param {boolean} [options.isError]             return an `isError` tool result
  * @param {string}  [options.errorText]           the text of that result
+ * @param {object}  [options.errorMeta]           the refusal entry in that result's `_meta`
+ * @param {number|"drop"|{rpcError: object}|{body: string}} [options.submitAnswer]  answer the tool call itself with
+ *   this HTTP status, drop its connection, or answer 200 with a JSON-RPC error or with this body
  * @param {object}  [options.answers]             further tools, by name, with their fixed tool result
  * @returns {Promise<{ baseUrl: string, frames: object[], close: () => Promise<void> }>}
  */
 export async function startMarketplacePeer(options = {}) {
-  const { era = "legacyOnly", ...peerOpts } = options;
+  const { era = "legacyOnly", submitAnswer, ...peerOpts } = options;
   const frames = [];
 
   const listener = http.createServer(async (req, res) => {
@@ -157,6 +160,17 @@ export async function startMarketplacePeer(options = {}) {
       }
     } catch {
       // GET / non-JSON — leave blank.
+    }
+
+    if (submitAnswer !== undefined && rpcMethod === "tools/call") {
+      frames.push({ method: req.method, path: req.url, status: submitAnswer, requestHeaders, body: bodyText, rpcMethod });
+      if (submitAnswer === "drop") return req.socket.destroy();
+      if (typeof submitAnswer === "object") {
+        const { rpcError, body } = submitAnswer;
+        const reply = rpcError ? JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(bodyText).id, error: rpcError }) : body;
+        return res.writeHead(200, { "content-type": "application/json" }).end(reply);
+      }
+      return res.writeHead(submitAnswer, { "content-type": "text/html" }).end("<b>Refused by the server</b>");
     }
 
     const url = `http://127.0.0.1:${listener.address().port}${req.url}`;

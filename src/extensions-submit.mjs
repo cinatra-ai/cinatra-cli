@@ -10,6 +10,11 @@
 //   5. Call `cinatra/extension-submit-for-review` over MCP. The marketplace
 //      verifies digest + size and the needed versions, stages the tarball into
 //      the hidden scope, and records a `pending` submission.
+//   6. Print the version, the status, the date and the link; never the reason
+//      of a rejection, which stands on the marketplace.
+//
+// Exit code: 0 the submission was received; 3 the marketplace did not accept
+// it; 4 nothing arrived there; 1 everything else.
 //
 // Credential (cinatra#6600): a marketplace token in the shell environment
 // (`CINATRA_MARKETPLACE_VENDOR_TOKEN`, then `MARKETPLACE_INSTANCE_TOKEN`) takes
@@ -31,7 +36,7 @@ import { createHash } from "node:crypto";
 import pacote from "pacote";
 import semver from "semver";
 
-import { callMarketplaceTool, MarketplaceTokenError } from "./marketplace-mcp.mjs";
+import { callMarketplaceTool, MarketplaceTokenError, resolveMarketplaceBaseUrl } from "./marketplace-mcp.mjs";
 
 const PAGE_SIZE = 100;
 const SCOPED_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
@@ -55,6 +60,130 @@ function isAcceptedRange(value) {
 function printable(text) {
   return String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, "0")}`);
 }
+
+const EXIT_NOT_ACCEPTED = 3;
+const EXIT_NOT_SUBMITTED = 4;
+
+/** The marketplace's states of a submission, in the words a vendor reads. */
+const STATUS_WORDS = {
+  submitted: "Submitted",
+  rejected: "Rejected",
+  changes_needed: "Changes needed",
+  pending_review: "Pending review",
+  declined: "Declined",
+  draft: "Draft",
+  online: "Online",
+};
+
+const statusWord = (state) => (typeof state === "string" && Object.hasOwn(STATUS_WORDS, state) ? STATUS_WORDS[state] : null);
+
+/** The day of a date of the marketplace as `YYYY-MM-DD`, or null when it is none. */
+function dayOf(since) {
+  const day = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})(?:[ T][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(since)?.[1] : undefined;
+  const date = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day) ? day : null;
+}
+
+/** The link, only when it is an https address on the configured marketplace. */
+function marketplaceLink(url) {
+  if (typeof url !== "string" || /[\s\p{Cc}\p{Cf}]/u.test(url)) return null;
+  try {
+    const link = new URL(url);
+    const home = new URL(resolveMarketplaceBaseUrl());
+    return link.protocol === "https:" && link.host === home.host && !link.username && !link.password ? link.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A failed connection that no server answered, or that it answered with a fault of its own. */
+function isUnreachable(err) {
+  if (!err?.beforeCall) return false;
+  if (typeof err.status === "number") return err.status >= 500;
+  return err.code === "REQUEST_TIMEOUT" || /fetch failed|timed out/i.test(String(err.message));
+}
+
+/**
+ * Print the outcome of a submission: as text, one line per fact that there is,
+ * or with `--json` as one object that always has the same fields.
+ */
+function printOutcome(json, outcome) {
+  const { message, submissionId, target, version, status, date, link, idempotentReplay, notices } = {
+    message: null, submissionId: null, target: null, status: null, date: null, link: null, idempotentReplay: false, notices: [],
+    ...outcome,
+  };
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify({ submission_id: submissionId, target, version, status, date, link, message, idempotent_replay: idempotentReplay, notices })}\n`,
+    );
+    return;
+  }
+  const inWords =
+    date && new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const line = (label, value) => (value === null ? "" : `${`${label}:`.padEnd(15)}${value}\n`);
+  process.stdout.write(
+    (message ? `${message}\n` : "") +
+      line("submission_id", submissionId) +
+      line("target", target) +
+      line("version", version) +
+      line("status", status) +
+      line("date", inWords) +
+      line("link", link) +
+      (idempotentReplay ? "(idempotent replay — same digest was already pending)\n" : "") +
+      notices.map((n) => line("notice", n)).join(""),
+  );
+}
+
+/** Nothing arrived at the marketplace: its page for that is its start page. */
+function notSubmitted(json, version, why) {
+  printOutcome(json, {
+    message: `Not submitted. ${why}`,
+    version,
+    status: "Not submitted",
+    date: new Date().toISOString().slice(0, 10),
+    link: `${resolveMarketplaceBaseUrl()}/`,
+  });
+  return EXIT_NOT_SUBMITTED;
+}
+
+const UNREACHABLE = "The marketplace cannot be reached.";
+const TOO_LARGE = "The package is too large.";
+
+/**
+ * A failed call of the submission: print the outcome where one is known, else
+ * throw what can be said. A refused attempt carries its state, and then the
+ * marketplace's text, its reason, is not shown.
+ */
+function submitFailed(json, version, err, throughInstance) {
+  const asItStands = () => new Error(printable(err instanceof Error ? err.message : err));
+  // The instance's HTTP client puts the answer's status on the error too.
+  if (err?.status === 413) return notSubmitted(json, version, TOO_LARGE);
+  if (throughInstance) throw asItStands();
+  if (err?.toolError) {
+    const { state, since, url } = err.refusal ?? {};
+    if (typeof state !== "string") throw asItStands();
+    const status = statusWord(state);
+    printOutcome(json, {
+      ...(status ? {} : { message: "The marketplace did not accept the submission. The answer states no known status; see the marketplace." }),
+      version,
+      status,
+      date: dayOf(since),
+      link: marketplaceLink(url),
+    });
+    return EXIT_NOT_ACCEPTED;
+  }
+  if (isUnreachable(err)) return notSubmitted(json, version, UNREACHABLE);
+  if (err?.beforeCall) throw asItStands();
+  // A JSON-RPC error has a number as its code: the server answered and said why.
+  const refused = typeof err?.code === "number" || (err?.status >= 400 && err?.status < 500);
+  if (err?.status === 401 || err?.status === 403) {
+    throw new Error(`The marketplace refused the marketplace token (HTTP ${err.status}).`);
+  }
+  if (refused) throw asItStands();
+  throw new Error("The marketplace gave no readable answer. Check on the marketplace whether it received the submission.");
+}
+
+const printableOrNull = (value) => (value === undefined || value === null ? null : printable(value));
 
 /**
  * The needed extensions of a manifest as [name, version or range, kind] entries, as the
@@ -114,7 +243,7 @@ export async function readNeededVersions(manifest, ask = callMarketplaceTool) {
       own ??= await readOwnSubmissions(ask);
       latest = (await ask("extension_get", { package_name: name }))?.latest_version;
     } catch (err) {
-      if (err instanceof MarketplaceTokenError) throw err;
+      if (err instanceof MarketplaceTokenError || isUnreachable(err)) throw err;
       const code = typeof err?.code === "string" && /^[A-Za-z0-9._]{1,64}$/.test(err.code) ? ` (${err.code})` : "";
       throw new Error(`The needed extension "${name}" could not be looked up on the marketplace${code}. Try again, or name its exact version.`);
     }
@@ -148,7 +277,7 @@ async function readOwnSubmissions(ask) {
 
 const USAGE =
   "Usage: cinatra extensions submit <tarball.tgz> [--description \"<short text>\"] " +
-  "[--app-url <url>|--profile <name>]";
+  "[--app-url <url>|--profile <name>] [--json]";
 
 /** The instance route that submits with the instance's own marketplace login. */
 export const INSTANCE_SUBMIT_PATH = "/api/cli/extensions/submit";
@@ -161,7 +290,7 @@ const VALUE_FLAGS = ["--description", "--app-url", "--profile"];
  *
  * @param {string[]} args
  * @returns {{ tarballPathArg: string|undefined, description: string|undefined,
- *   appUrl: string|undefined, profile: string|undefined }}
+ *   appUrl: string|undefined, profile: string|undefined, json?: true }}
  */
 export function parseSubmitArgs(args) {
   const values = {};
@@ -186,6 +315,7 @@ export function parseSubmitArgs(args) {
     description: values["--description"],
     appUrl: values["--app-url"],
     profile: values["--profile"],
+    ...(args.includes("--json") ? { json: true } : {}),
   };
 }
 
@@ -235,9 +365,10 @@ async function refuseLookup() {
 
 /**
  * @param {string[]} args  the args AFTER `cinatra extensions submit`
+ * @returns {Promise<number>} the exit code of an outcome that was printed
  */
 export async function runExtensionsSubmit(args) {
-  const { tarballPathArg, description, appUrl, profile } = parseSubmitArgs(args);
+  const { tarballPathArg, description, appUrl, profile, json = false } = parseSubmitArgs(args);
   if (!tarballPathArg) {
     throw new Error(USAGE);
   }
@@ -300,10 +431,16 @@ export async function runExtensionsSubmit(args) {
   // waiting for approval, and its refusal names every one that is neither. It
   // wants them as exact versions beside the tarball.
   // A lookup calls the marketplace from here, so it needs a token in the shell.
-  const deps = await readNeededVersions(
-    manifest,
-    throughInstance ? refuseLookup : (ability, args) => callMarketplaceTool(ability, args, { token: shellToken }),
-  );
+  let deps;
+  try {
+    deps = await readNeededVersions(
+      manifest,
+      throughInstance ? refuseLookup : (ability, args) => callMarketplaceTool(ability, args, { token: shellToken }),
+    );
+  } catch (err) {
+    if (isUnreachable(err)) return notSubmitted(json, printable(version), UNREACHABLE);
+    throw err;
+  }
   if (deps.length > 0) {
     process.stderr.write(`Needed extensions: ${deps.join(", ")}\n`);
   }
@@ -329,21 +466,29 @@ export async function runExtensionsSubmit(args) {
     ...(description ? { description } : {}),
     ...(deps.length > 0 ? { deps } : {}),
   };
-  const result = await (throughInstance
-    ? submitThroughInstance(submission, { appUrl, profile })
-    : callMarketplaceTool("extension_submit_for_review", submission, { token: shellToken })
-  ).catch((err) => {
-    throw new Error(printable(err instanceof Error ? err.message : err));
-  });
+  let result;
+  try {
+    result = await (throughInstance
+      ? submitThroughInstance(submission, { appUrl, profile })
+      : callMarketplaceTool("extension_submit_for_review", submission, { token: shellToken }));
+  } catch (err) {
+    return submitFailed(json, printable(version), err, throughInstance);
+  }
 
   // Notices refuse nothing; an older marketplace sends none.
   const notices = (Array.isArray(result.notices) ? result.notices : []).filter((n) => typeof n?.message === "string");
+  const status = statusWord(result.state);
 
-  process.stdout.write(
-    `submission_id: ${printable(result.submission_id)}\n` +
-      `target:        ${printable(result.target_final_identity)}\n` +
-      `status:        ${printable(result.status)}\n` +
-      (result.idempotent_replay ? "(idempotent replay — same digest was already pending)\n" : "") +
-      notices.map((n) => `notice:        ${printable(n.message)}\n`).join(""),
-  );
+  printOutcome(json, {
+    ...(status ? {} : { message: "The submission was received. The answer states no status; see the marketplace." }),
+    submissionId: printableOrNull(result.submission_id),
+    target: printableOrNull(result.target_final_identity),
+    version: printable(version),
+    status,
+    date: dayOf(result.since),
+    link: marketplaceLink(result.url),
+    idempotentReplay: Boolean(result.idempotent_replay),
+    notices: notices.map((n) => printable(n.message)),
+  });
+  return status === STATUS_WORDS.rejected ? EXIT_NOT_ACCEPTED : 0;
 }
