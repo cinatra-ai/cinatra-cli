@@ -745,6 +745,30 @@ describe("`cinatra extensions submit` says the status, the date and the link", (
     expect(text.stderr).toContain(SAID);
   }, 90_000);
 
+  it.each([
+    ["marketplace-unreachable", 502, UNREACHABLE],
+    ["marketplace-too-large", 413, TOO_LARGE],
+    ["marketplace-too-large", 502, TOO_LARGE],
+  ])("prints \"Not submitted\" for the code %s of the instance with HTTP %s, and exits 4", async (code, status, sentence) => {
+    const days = [today()];
+    const { text, json } = await throughInstance(status, { error: "The marketplace submit failed.", code });
+    days.push(today());
+    expectNotSubmitted(text, sentence, "http://market.localhost:9/", days);
+    expectNotSubmittedFields(json, sentence, "http://market.localhost:9/", days);
+  }, 90_000);
+
+  it.each([
+    ["a code it does not know", { code: "marketplace-busy" }],
+    ["a code of the object's own kind", { code: "constructor" }],
+    ["no code, as after a timeout once the package was sent", {}],
+  ])("claims nothing for a failure of the instance with %s", async (_what, part) => {
+    const { text, json } = await throughInstance(502, { error: "The marketplace submit failed.", ...part });
+    expect([text.status, json.status]).toEqual([1, 1]);
+    expect([text.stdout, json.stdout]).toEqual(["", ""]);
+    expect(text.stderr).toContain("Request failed (502 Bad Gateway): The marketplace submit failed.");
+    expect(text.stderr).not.toContain("Not submitted");
+  }, 90_000);
+
   it("does not say that the marketplace cannot be reached when it refuses the connection for the token", async () => {
     const server = createServer((req, res) => req.resume().on("end", () => res.writeHead(401).end("no")));
     await new Promise((r) => server.listen(0, "localhost", r));

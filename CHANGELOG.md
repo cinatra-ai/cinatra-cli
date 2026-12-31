@@ -14,7 +14,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   with 3 when the answer states that the marketplace rejected a submission, 4
   when nothing arrived there, and 1 for a refusal that states no status.
   Through an instance, a refusal for which the instance states a status, a date
-  or a link is printed with them under the instance's sentence.
+  or a link is printed with them under the instance's sentence, and one for which
+  it states that the marketplace cannot be reached or that the package is too
+  large is printed as "Not submitted".
 
 - **`cinatra extensions submit` accepts the version ranges of a needed
   extension that the marketplace accepts**, such as `1.x`, `~1.2.0` or
