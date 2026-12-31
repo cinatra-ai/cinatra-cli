@@ -679,6 +679,72 @@ describe("`cinatra extensions submit` says the status, the date and the link", (
     }
   }, 90_000);
 
+  /**
+   * Run the command through an instance that answers `status` with `body`, once as text and once with `--json`.
+   * The link of the marketplace is https on the host that the command has configured.
+   */
+  async function throughInstance(status, body) {
+    const server = createServer((req, res) =>
+      req.resume().on("end", () => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body))),
+    );
+    await new Promise((r) => server.listen(0, "localhost", r));
+    try {
+      // A time zone far from UTC: the printed day stays the UTC day of the marketplace's time.
+      const env = { MARKETPLACE_BASE_URL: "http://market.localhost:9", TZ: "Asia/Tokyo", ...NO_TOKEN };
+      const args = ["--app-url", `http://localhost:${server.address().port}`];
+      return { text: await runSubmit(env, args), json: await runSubmit(env, [...args, "--json"]) };
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  }
+  const LINK = "https://market.localhost:9/product/widget/";
+  const SENTENCE = "The package.json of this extension names no license. Add one and submit again.";
+  const SAID = `Request failed (502 Bad Gateway): ${SENTENCE}`;
+  const LISTED = { state: "rejected", since: "2026-12-27 23:59:59", url: LINK };
+
+  it("prints the status, the date and the link of a received submission of the instance", async () => {
+    const { text, json } = await throughInstance(200, { ...answer, state: "submitted", since: "2026-12-27 23:59:59", url: LINK });
+    expect([text.status, json.status], text.stderr).toEqual([0, 0]);
+    expect(text.stdout).toBe(`${HEAD}status:        Submitted\ndate:          27 December 2026\nlink:          ${LINK}\n`);
+    expect(JSON.parse(json.stdout)).toEqual(
+      fields({ submission_id: "sub_9", target: "@acme/widget@1.2.3", status: "Submitted", date: "2026-12-27", link: LINK }),
+    );
+  }, 90_000);
+
+  it("prints a refusal of the instance with its status, date and link under the instance's sentence, and exits 3", async () => {
+    const { text, json } = await throughInstance(502, { error: SENTENCE, ...LISTED });
+    expect([text.status, json.status], text.stderr).toEqual([3, 3]);
+    expect(text.stdout).toBe(`${SAID}\nversion:       1.2.3\nstatus:        Rejected\ndate:          27 December 2026\nlink:          ${LINK}\n`);
+    expect(JSON.parse(json.stdout)).toEqual(fields({ status: "Rejected", date: "2026-12-27", link: LINK, message: SAID }));
+  }, 90_000);
+
+  it.each([
+    ["no state", { state: undefined }, ["date", "link"], 1],
+    ["a state the command does not know", { state: "constructor" }, ["date", "link"], 1],
+    ["no date", { since: undefined }, ["status", "link"], 3],
+    ["a date that does not exist", { since: "2026-02-30 10:00:00" }, ["status", "link"], 3],
+    ["no link", { url: undefined }, ["status", "date"], 3],
+    ["a link to another host", { url: "https://elsewhere.example.test/product/widget/" }, ["status", "date"], 3],
+  ])("leaves out only what is missing or bad in a refusal of the instance with %s", async (_what, part, shown, exit) => {
+    const { text, json } = await throughInstance(502, { error: SENTENCE, ...LISTED, ...part });
+    expect([text.status, json.status], text.stderr).toEqual([exit, exit]);
+    const lines = { status: "status:        Rejected\n", date: "date:          27 December 2026\n", link: `link:          ${LINK}\n` };
+    expect(text.stdout).toBe(`${SAID}\nversion:       1.2.3\n${shown.map((name) => lines[name]).join("")}`);
+    const values = { status: "Rejected", date: "2026-12-27", link: LINK };
+    expect(JSON.parse(json.stdout)).toEqual(fields({ message: SAID, ...Object.fromEntries(shown.map((name) => [name, values[name]])) }));
+  }, 90_000);
+
+  it.each([
+    ["no three fields", {}],
+    ["three null fields", { state: null, since: null, url: null }],
+    ["three bad fields", { state: 1, since: "yesterday", url: "widget" }],
+  ])("answers a refusal of the instance with %s as before", async (_what, part) => {
+    const { text, json } = await throughInstance(502, { error: SENTENCE, ...part });
+    expect([text.status, json.status]).toEqual([1, 1]);
+    expect([text.stdout, json.stdout]).toEqual(["", ""]);
+    expect(text.stderr).toContain(SAID);
+  }, 90_000);
+
   it("does not say that the marketplace cannot be reached when it refuses the connection for the token", async () => {
     const server = createServer((req, res) => req.resume().on("end", () => res.writeHead(401).end("no")));
     await new Promise((r) => server.listen(0, "localhost", r));

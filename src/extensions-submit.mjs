@@ -97,6 +97,11 @@ function marketplaceLink(url) {
   }
 }
 
+/** Where an answer lists a submission, each field read for itself: what is missing or bad is null. */
+function readListing({ state, since, url } = {}) {
+  return { status: statusWord(state), date: dayOf(since), link: marketplaceLink(url) };
+}
+
 /** A failed connection that no server answered, or that it answered with a fault of its own. */
 function isUnreachable(err) {
   if (!err?.beforeCall) return false;
@@ -155,22 +160,27 @@ const TOO_LARGE = "The package is too large.";
  * throw what can be said. A refused attempt carries its state, and then the
  * marketplace's text, its reason, is not shown. The marketplace sends a state
  * with a refusal only for a rejection, so no other state's text is dropped here.
+ * Of an instance the text is its own sentence: it is printed, with what the
+ * answer lists under it.
  */
 function submitFailed(json, version, err, throughInstance) {
   const asItStands = () => new Error(printable(err instanceof Error ? err.message : err));
   // The instance's HTTP client puts the answer's status on the error too.
   if (err?.status === 413) return notSubmitted(json, version, TOO_LARGE);
-  if (throughInstance) throw asItStands();
+  if (throughInstance) {
+    const listing = readListing(err?.listing);
+    if (Object.values(listing).every((value) => value === null)) throw asItStands();
+    printOutcome(json, { message: printable(err.message), version, ...listing });
+    return listing.status === STATUS_WORDS.rejected ? EXIT_NOT_ACCEPTED : 1;
+  }
   if (err?.toolError) {
-    const { state, since, url } = err.refusal ?? {};
-    if (typeof state !== "string") throw asItStands();
-    const status = statusWord(state);
+    const refusal = err.refusal ?? {};
+    if (typeof refusal.state !== "string") throw asItStands();
+    const listing = readListing(refusal);
     printOutcome(json, {
-      ...(status ? {} : { message: "The marketplace did not accept the submission. The answer states no known status; see the marketplace." }),
+      ...(listing.status ? {} : { message: "The marketplace did not accept the submission. The answer states no known status; see the marketplace." }),
       version,
-      status,
-      date: dayOf(since),
-      link: marketplaceLink(url),
+      ...listing,
     });
     return EXIT_NOT_ACCEPTED;
   }
@@ -479,7 +489,7 @@ export async function runExtensionsSubmit(args) {
 
   // Notices refuse nothing; an older marketplace sends none.
   const notices = (Array.isArray(result.notices) ? result.notices : []).filter((n) => typeof n?.message === "string");
-  const status = statusWord(result.state);
+  const { status, date, link } = readListing(result);
 
   printOutcome(json, {
     ...(status ? {} : { message: "The submission was received. The answer states no status; see the marketplace." }),
@@ -487,8 +497,8 @@ export async function runExtensionsSubmit(args) {
     target: printableOrNull(result.target_final_identity),
     version: printable(version),
     status,
-    date: dayOf(result.since),
-    link: marketplaceLink(result.url),
+    date,
+    link,
     idempotentReplay: Boolean(result.idempotent_replay),
     notices: notices.map((n) => printable(n.message)),
   });

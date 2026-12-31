@@ -791,16 +791,20 @@ export function redactTokens(text, accessToken) {
 async function httpError(res, accessToken) {
   let detail = "";
   let code = null;
+  let listing;
   try {
     const body = await res.json();
     if (body?.error) detail = `: ${redactTokens(body.error, accessToken)}`;
     if (typeof body?.code === "string") code = body.code;
+    // Where a refused submission is listed; the submit command checks each field.
+    listing = { state: body?.state, since: body?.since, url: body?.url };
   } catch {
     // non-JSON body — ignore.
   }
   const err = new Error(`Request failed (${res.status} ${res.statusText})${detail}`);
   err.status = res.status;
   if (code) err.code = code;
+  if (listing) err.listing = listing;
   return err;
 }
 
